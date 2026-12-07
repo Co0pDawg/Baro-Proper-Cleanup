@@ -71,7 +71,7 @@ Draw-Arrow $g 280 342 300
 # Two cabinets on the right, each with drawers.
 foreach ($cx in 358, 428) {
     $g.FillRectangle((New-Brush '#6b7f86'), $cx, 236, 60, 158)
-    $g.DrawRectangle((New-Object System.Drawing.Pen (New-Color '#0b2a33'), 2), $cx, 236, 60, 158)
+    $g.DrawRectangle($outline, $cx, 236, 60, 158)
     foreach ($dy in 244, 292, 340) {
         $g.FillRectangle((New-Brush '#8ea3aa'), ($cx + 6), $dy, 48, 44)
         $g.FillRectangle((New-Brush '#0b2a33'), ($cx + 20), ($dy + 18), 20, 6)

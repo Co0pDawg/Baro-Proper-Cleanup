@@ -7,5 +7,7 @@ First release of Proper Cleanup, for Barotrauma 1.15.34.1. Needs Lua For Barotra
 - Bots on the **Clean up items** order gather a batch of loose items into their pockets (up to 8 kinds of item, or until they see no more to gather for 2 seconds), then put them away grouped by cabinet, nearest cabinet first.
 - Items too big for a pocket (crates, diving suits) are carried in the hands between batches, as in vanilla.
 - Bots tidying on their own, and every other order, behave as in vanilla.
-- Console commands: `propercleanup` (status), `propercleanup on` / `off`, `propercleanup debug on` / `off`.
-- New. Not yet confirmed in game.
+- The mod never puts the bot's own items away together with a batch item: it checks before the pick-up (a loose item of a kind the bot carries of its own is left to vanilla) and at the put-away it moves each batch item on its own, never a whole pocket stack. Items the game stores without the mod's batching are handled as in vanilla.
+- At round end a bot inside any submarine that is not an outpost (a wreck or beacon station too) drops the gathered items it still carries, so they are tidied later.
+- Console commands: `propercleanup` (status), `propercleanup on` / `off`, `propercleanup debug on` / `off`. `off` drops gathered items whose cleanup task is gone and leaves the rest to vanilla; `on` or `off` again changes nothing.
+- Run in game so far (sub editor, on an earlier build of 0.1.0): the mod loads, the order check passes, and a bot gathered six items into its pockets and stored them along its route. The other checks in TESTING.md have not been run yet.

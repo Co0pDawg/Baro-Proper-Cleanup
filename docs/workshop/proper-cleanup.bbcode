@@ -14,13 +14,17 @@ Items too big for a pocket (crates, diving suits) are left to the game. While th
 
 Only items the bot picked up loose for this order become part of a batch. Its own gear, anything it carried before you gave the order or switched batching on, and items the game asks it to store for other reasons (such as a spent fuel rod) are handled as in vanilla.
 
+[b]The bot's own supplies stay with it.[/b] In a pocket, a gathered item stacks onto the bot's own items of its kind, and the game puts a whole stack away at once. The mod never puts the bot's own items away together with a batch item, and checks this twice. Before the pick-up, a loose item of a kind the bot already carries of its own (a bandage, say, when it has bandages in a pocket) is not gathered: while the bot carries a batch it leaves such an item alone, and between batches it tidies it as in vanilla. At the put-away each batch item is moved on its own, never the whole pocket stack, so an own item that joined the stack stays in the pocket.
+
 If the order is cancelled, or a fire or flooding pulls the bot away, the game makes it drop what it was carrying, as in vanilla. If an item it gathered stays in its pockets with no cleanup task left for it for 6 seconds of game time, the mod drops it on the floor so it is tidied normally later. If you take control of a bot, the mod forgets its batch and leaves the items in its inventory.
+
+When a round ends, a bot inside any submarine that is not an outpost (your own, a wreck or a beacon station) drops the gathered items it still carries, so they are tidied later instead of staying in its pockets. In an outpost or outside a submarine it keeps them.
 
 [h2]Console commands[/h2]
 Open the console with F3.
 [list]
 [*][b]propercleanup[/b] shows the version, whether batching is on, the patch status, counters, and each batching bot's phase and how many items it carries.
-[*][b]propercleanup off[/b] / [b]propercleanup on[/b] switches batching off or on for this session. It starts on. Use it to time vanilla against the mod.
+[*][b]propercleanup off[/b] / [b]propercleanup on[/b] switches batching off or on for this session. It starts on. Use it to time vanilla against the mod. [b]off[/b] drops any gathered item whose cleanup task is already gone and leaves the rest to vanilla. Typing [b]on[/b] when batching is already on (or [b]off[/b] when it is off) changes nothing.
 [*][b]propercleanup debug on[/b] / [b]propercleanup debug off[/b] prints each pick-up, each switch between gathering and storing with its reason, and each route. Without it the mod only prints its load line, errors (once each) and items it dropped.
 [/list]
 
@@ -30,6 +34,8 @@ Open the console with F3.
 [*]When the pockets fill up, the bot waits up to 2 seconds before it starts putting the batch away.
 [*]A crate or suit is put away only between batches, after the small items around it.
 [*]Routes are planned once. An item picked up while the bot is storing goes to the end of the route, even if its cabinet is on the way.
+[*]A loose item of a kind the bot already carries of its own is never part of a batch; it is put away between batches, as in vanilla.
+[*]Whether the round-end drop happens before a campaign saves the bots' inventories is not yet known. If it comes too late, a batch carried at the end of a round stays in the bot's pockets.
 [*]Only the Clean up items order is changed. Other orders are untouched.
 [*]No new order, items, settings file or menu. On and off are console commands for the session.
 [/list]
