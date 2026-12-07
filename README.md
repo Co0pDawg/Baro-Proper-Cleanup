@@ -1,2 +1,55 @@
-# Baro-Proper-Cleanup
-Barotrauma mod: bots on the Clean up items order gather a batch of loose items, then put them away by cabinet
+# Proper Cleanup
+
+A Barotrauma mod that makes bots tidy up like a person would. In vanilla, a bot on the **Clean up items** order picks up one item, walks it to a cabinet, walks back for the next one, and so on. With Proper Cleanup the bot gathers a batch of loose items into its pockets first, then puts them away grouped by cabinet, nearest cabinet first.
+
+## Requirements
+
+- Barotrauma **1.15.34.1**.
+- **Lua For Barotrauma (LuaCs)**, Workshop id 2559634234, installed and enabled. Lua only; "Enable CSharp" can stay off.
+
+## How it behaves
+
+The mod changes nothing until you give a bot the **Clean up items** order. Bots tidying on their own (no order) behave exactly as in vanilla.
+
+1. **Gather.** The bot walks to the nearest loose item as usual and picks it up into a pocket (tools and wires too, not into its hands). Instead of putting it away, it goes on to the next loose item nearby: in the same room, or within about 600 units sideways and 150 units up or down, so a large room the game splits into several parts still counts as one.
+2. **Store.** The bot stops gathering when it carries 8 different kinds of item (a stack of identical items counts once), or when it hasn't seen another item to gather for 2 seconds (an item that doesn't fit a free pocket doesn't count, so full pockets end the batch that way). It then plans one route: the items grouped by the cabinet each belongs in, the nearest cabinet first, then the cabinet nearest to that one, and so on. Items whose cabinet isn't known yet come last.
+3. When everything it carries is put away, it starts gathering again.
+
+Items too big for a pocket (crates, diving suits) are left to the game: while the bot carries a batch it leaves them alone, and once its pockets hold nothing from a batch it carries them in its hands, one at a time, as in vanilla.
+
+Only items the bot picked up loose for this order become part of a batch. Its own gear, anything it carried before you gave the order or switched batching on, and items the game asks it to store for other reasons (such as a spent fuel rod) are handled as in vanilla.
+
+If the order is cancelled, or a fire or flooding pulls the bot away, the game makes it drop what it was carrying, as in vanilla; it picks the items up again later. If an item it gathered stays in its pockets with no cleanup task left for it for 6 seconds of game time, the mod drops it on the floor so it is tidied normally later (the console says so). The mod's timers stop while the game is paused (console, pause menu) and while a bot is unconscious or stunned. If you take control of a bot, the mod forgets its batch and leaves the items in its inventory.
+
+Console commands (F3):
+
+- `propercleanup` shows the version, whether batching is on, the patch status, counters, and each batching bot's phase and how many items it carries.
+- `propercleanup off` / `propercleanup on` switches batching off or on for this session (it starts on), for example to time vanilla against the mod.
+- `propercleanup debug on` / `propercleanup debug off` prints each pick-up, each switch between gathering and storing with its reason, and each route. Without it the mod only prints its load line, errors (once each) and items it dropped.
+
+## Limits
+
+- **Pocket space decides the batch.** A bot with few free pocket slots gathers few items. Move spare gear out of its inventory for bigger batches.
+- **Full pockets take 2 seconds to notice.** When the pockets fill up, the bot waits up to 2 seconds before it starts putting the batch away.
+- **Crates wait.** A crate or suit is put away only between batches, after the small items around it.
+- **Routes are planned once.** An item picked up while the bot is storing goes to the end of the route, even if its cabinet is on the way.
+- **Only the Clean up items order.** Bots tidying on their own, and other orders, are untouched.
+- No new order, items, settings file or menu: on and off are console commands for the session.
+
+## Multiplayer
+
+- Bot AI runs on the server (or the host's game in single player), so the mod runs there. Clients should not need it; on a joined client that has it, it only prints that it runs on the server. This is not yet verified in game.
+- `propercleanup` works in the server console.
+
+## Development
+
+- `ProperCleanup/` is the mod package: `filelist.xml`, `Lua/Autorun/init.lua` (start-up, patches, hooks, console command) and `Lua/core.lua` (the batching rules).
+- Tests: `lua tests/run_tests.lua` (Lua 5.2 or later) loads the real Lua against stub game globals.
+- The same tests on MoonSharp, the interpreter the game uses: `pwsh -NoProfile -File tools/run_moonsharp.ps1` (PowerShell 7; it finds `MoonSharp.Interpreter.dll` in the installed Lua For Barotrauma, or takes `-Dll <path>`).
+- Lint: `luacheck ProperCleanup/Lua tests/run_tests.lua` (config in `.luacheckrc`).
+- Coding standards: [STANDARDS.md](STANDARDS.md). Target Lua 5.2 semantics (MoonSharp).
+- In-game test script: [TESTING.md](TESTING.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE).

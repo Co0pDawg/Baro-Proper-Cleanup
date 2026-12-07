@@ -1,0 +1,4 @@
+luac.out
+__pycache__/
+*.pyc
+.orc/
