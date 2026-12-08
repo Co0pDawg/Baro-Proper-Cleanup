@@ -86,7 +86,11 @@ Hook.Add("think", "ProperCleanup.think", function()
     if not ok then PC.log_error("think", err) end
 end)
 
+-- Drops the batches still carried inside a non-outpost submarine (no cleanup task exists next round), then
+-- forgets every bot, even if the release fails.
 Hook.Add("roundEnd", "ProperCleanup.roundEnd", function()
+    local ok, err = pcall(PC.round_end)
+    if not ok then PC.log_error("roundEnd", err) end
     PC.reset_state()
 end)
 

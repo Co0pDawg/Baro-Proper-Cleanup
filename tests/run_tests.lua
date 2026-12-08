@@ -15,8 +15,16 @@
 --   * CLR lists (the console command's arguments) arrive as fresh 1-based table copies; an IEnumerable
 --     property such as Character.HeldItems is iterated with for-in (MoonSharp makes it an iterator).
 --   * CharacterInventory.IsAnySlotAvailable checks pocket (Any) slots only and is true for an item
---     already in one; items of one kind (prefab identifier) stack in one slot; crates and suits never
---     fit a pocket.
+--     already in one; items of one kind (prefab identifier) stack in one slot (GetFreeAnySlot tries to
+--     stack first); crates and suits never fit a pocket. Inventory.AllItems is an IEnumerable (for-in).
+--   * The put-away step of a cleanup objective moves the whole stack (TakeWholeStack): an item stored
+--     from a pocket takes every item in its slot, i.e. every pocket item of its kind, with it.
+--   * AIObjectiveCleanupItem.Act picks the container again after a Reset: PreferredContainer when set
+--     (reachable, item fits), else the search from where the bot stands (reset_task models it).
+--   * Character.Stun is 1 while ragdolled, else CharacterHealth.Stun; AICharacter.Update skips the AI
+--     only for CharacterHealth.Stun > 0 (and unconscious or incapacitated).
+--   * World positions are the sub's offset (world.ox, world.oy) plus a local position: a moving
+--     submarine shifts every world position by the same amount.
 --   * Timer.GetTime keeps running while the game is paused (Game.Paused, single player) and the think
 --     hook still fires then; bot AI does not run while paused, while a player controls the character
 --     (IsBot false) or while it is unconscious, incapacitated or stunned. advance() is unpaused game
@@ -112,32 +120,56 @@ local function pocket_fits(c, item)
     return used < c.slots
 end
 
+local function world_position(x, y)
+    return { X = x + world.ox, Y = y + world.oy }
+end
+
+-- An iterator over a fresh copy of `list`, as MoonSharp hands an IEnumerable property to for-in.
+local function enumerate(list)
+    local items, i = copy(list), 0
+    return function()
+        i = i + 1
+        return items[i]
+    end
+end
+
 local function new_character(opts)
     opts = opts or {}
     local pos = opts.pos or { X = 0, Y = 0 }
     local c = { ID = new_id(), Name = opts.name or "Bot", IsBot = opts.bot ~= false, IsHuman = opts.human ~= false,
-        IsDead = opts.dead == true, Removed = false, IsUnconscious = false, IsIncapacitated = false, Stun = 0,
-        hull = opts.hull, x = pos.X, y = pos.Y, pockets = {}, hands = {}, slots = opts.pockets or 6, broken = {} }
+        IsDead = opts.dead == true, Removed = false, IsUnconscious = false, IsIncapacitated = false,
+        ragdolled = false, health_stun = 0, hull = opts.hull, x = pos.X, y = pos.Y, pockets = {}, hands = {},
+        slots = opts.pockets or 6, broken = {}, sub = opts.sub or "own" }
     local proxy
-    local inventory = {
+    local inventory = setmetatable({
         IsAnySlotAvailable = function(item)
             if c.broken.IsAnySlotAvailable then error("NullReferenceException: IsAnySlotAvailable") end
             return pocket_fits(c, item)
         end,
-    }
+    }, {
+        __index = function(_, key)
+            if key == "AllItems" then
+                if c.broken.AllItems then error("Cannot access field AllItems of userdata<Barotrauma.CharacterInventory>") end
+                local all = copy(c.hands)
+                for _, item in ipairs(c.pockets) do all[#all + 1] = item end
+                return enumerate(all)
+            end
+        end,
+    })
     proxy = setmetatable({}, {
         __index = function(_, key)
             if c.broken[key] then error("Cannot access field " .. key .. " of userdata<Barotrauma.Character>") end
             if key == "CurrentHull" then return c.hull and { ID = c.hull.ID } or nil end
-            if key == "WorldPosition" then return { X = c.x, Y = c.y } end
+            if key == "WorldPosition" then return world_position(c.x, c.y) end
             if key == "Inventory" then return inventory end
-            if key == "HeldItems" then
-                local list, i = copy(c.hands), 0
-                return function()
-                    i = i + 1
-                    return list[i]
-                end
+            -- Character.Stun: 1 while ragdolled (and not hanging on a rope), else CharacterHealth.Stun.
+            if key == "Stun" then return c.ragdolled and 1 or c.health_stun end
+            if key == "CharacterHealth" then return { Stun = c.health_stun } end
+            if key == "Submarine" then
+                if c.sub == "none" then return nil end
+                return { Info = { IsOutpost = c.sub == "outpost" } }
             end
+            if key == "HeldItems" then return enumerate(c.hands) end
             return c[key]
         end,
         __newindex = read_only("Character"),
@@ -153,14 +185,16 @@ local function new_item(name, opts)
         owner = nil, Removed = false, kind = opts.kind or name:lower() }
     local proxy
     it.IsOwnedBy = function(character) return it.owner ~= nil and it.owner == character end
+    -- Item.Drop takes the item out of whatever inventory holds it: a character's or a cabinet's.
     it.Drop = function(character)
         world.drops[#world.drops + 1] = { item = proxy, by = character }
         take_out(proxy)
+        remove_value(world.stored, proxy)
     end
     proxy = setmetatable({}, {
         __index = function(_, key)
             if key == "CurrentHull" then return it.hull and { ID = it.hull.ID } or nil end
-            if key == "WorldPosition" then return { X = it.x, Y = it.y } end
+            if key == "WorldPosition" then return world_position(it.x, it.y) end
             if key == "Prefab" then
                 -- Identifier is a struct: a fresh value each read, readable with tostring.
                 return { Identifier = setmetatable({}, { __tostring = function() return it.kind end }) }
@@ -174,7 +208,24 @@ local function new_item(name, opts)
 end
 
 local function new_container(name, pos)
-    return { ID = new_id(), Name = name, x = pos.X, y = pos.Y }
+    local ct = { ID = new_id(), Name = name, x = pos.X, y = pos.Y }
+    world.containers[ct.ID] = ct
+    return ct
+end
+
+-- An ItemContainer userdata for raw container `ct`: a fresh object each read; its Item reads live.
+local function item_container(ct)
+    local item = setmetatable({}, {
+        __index = function(_, key)
+            if key == "WorldPosition" then
+                if ct.position_fails then error("Cannot access field WorldPosition of userdata<Barotrauma.Item>") end
+                return world_position(ct.x, ct.y)
+            end
+            if key == "ID" or key == "Name" then return ct[key] end
+        end,
+        __newindex = read_only("Item"),
+    })
+    return setmetatable({ Item = item }, { __newindex = read_only("ItemContainer") })
 end
 
 -- A bot with its objective manager and its "Clean up items" loop (an order unless opts.order == false).
@@ -192,6 +243,7 @@ local function new_bot(opts)
 end
 
 -- A cleanup objective for `item` with its MoveItem sub-objective (TargetContainer opts.container).
+-- opts.source replaces the MoveItem's SourceObjective ("none" for nil).
 local function new_task(bot, item, opts)
     opts = opts or {}
     local cleanup_raw = { __type = CLEANUP, character = bot.c, item = item, objectiveManager = bot.manager,
@@ -199,29 +251,62 @@ local function new_task(bot, item, opts)
     local cleanup = setmetatable({}, {
         __index = cleanup_raw,
         __newindex = function(_, key, value)
-            if key ~= "Priority" then error("the mod must not write CleanupItem." .. tostring(key)) end
-            cleanup_raw.Priority = value
+            if key ~= "Priority" and key ~= "PreferredContainer" then
+                error("the mod must not write CleanupItem." .. tostring(key))
+            end
+            cleanup_raw[key] = value
         end,
     })
-    local move_raw = { __type = MOVE, character = bot.c, TargetItem = item, SourceObjective = cleanup,
-        objectiveManager = bot.manager, Equip = opts.equip ~= false, container = opts.container }
+    local source = cleanup
+    if opts.source == "none" then
+        source = nil
+    elseif opts.source ~= nil then
+        source = opts.source
+    end
+    -- TakeWholeStack is true as AIObjectiveCleanupItem.Act sets it; ContainObjective is nil until the
+    -- original Act builds the contain step (see act()).
+    local move_raw = { __type = MOVE, character = bot.c, TargetItem = item, SourceObjective = source,
+        objectiveManager = bot.manager, Equip = opts.equip ~= false, container = opts.container,
+        TakeWholeStack = true, ContainObjective = nil }
     local move = setmetatable({}, {
         __index = function(_, key)
             if key == "TargetContainer" then
                 local ct = move_raw.container
                 if ct == nil then return nil end
-                return { Item = { ID = ct.ID, Name = ct.Name, WorldPosition = { X = ct.x, Y = ct.y } } }
+                return item_container(ct)
             end
             return move_raw[key]
         end,
         __newindex = function(_, key, value)
-            if key ~= "Equip" then error("the mod must not write MoveItem." .. tostring(key)) end
-            move_raw.Equip = value
+            if key ~= "Equip" and key ~= "TakeWholeStack" then
+                error("the mod must not write MoveItem." .. tostring(key))
+            end
+            move_raw[key] = value
         end,
     })
-    local task = { item = item, cleanup = cleanup, move = move, vanilla = opts.vanilla }
+    local task = { bot = bot, item = item, cleanup = cleanup, cleanup_raw = cleanup_raw, move = move,
+        move_raw = move_raw, vanilla = opts.vanilla }
     bot.tasks[#bot.tasks + 1] = task
     return task
+end
+
+-- The cleanup objective resets (AIObjectiveCleanupItem.Reset) and its Act picks a container again:
+-- PreferredContainer when set, else the candidate nearest to where the bot stands now.
+local function reset_task(bot, task, candidates)
+    local preferred = task.cleanup_raw.PreferredContainer
+    local chosen
+    if preferred ~= nil then
+        chosen = world.containers[preferred.Item.ID]
+    else
+        local c = bot.raw
+        local best
+        for _, ct in ipairs(candidates) do
+            local d = (ct.x - c.x) ^ 2 + (ct.y - c.y) ^ 2
+            if best == nil or d < best then chosen, best = ct, d end
+        end
+    end
+    task.move_raw.container = chosen
+    return chosen
 end
 
 local function remove_task(bot, task)
@@ -235,6 +320,7 @@ local function install_stubs(opts)
     world = {
         time = 1000, next_id = 100, hooks = {}, patches = {}, commands = {}, printed = {}, registered = {},
         drops = {}, raw = {}, acts = 0, return_value_writes = 0, patch_fails = opts.patch_fails or {},
+        containers = {}, stored = {}, ox = 0, oy = 0,
     }
     CLIENT = opts.client ~= false
     SERVER = opts.server == true
@@ -372,11 +458,40 @@ local function sort(bot)
     return out, overrides
 end
 
--- One MoveItem.Act frame. Returns true when the mod skipped the original.
+-- An AIObjectiveContainItem: only MoveWholeStack may be written.
+local function new_contain(move_whole_stack)
+    local raw = { MoveWholeStack = move_whole_stack }
+    return setmetatable({}, {
+        __index = raw,
+        __newindex = function(_, key, value)
+            if key ~= "MoveWholeStack" then error("the mod must not write ContainItem." .. tostring(key)) end
+            raw[key] = value
+        end,
+    })
+end
+
+-- One MoveItem.Act frame. Returns true when the mod skipped the original. The original, as
+-- AIObjectiveMoveItem.Act: while the bot does not own the item it builds the GetItem step once, with Equip
+-- as it is at that moment (task.get_equip); once it owns it, it builds the contain step once, copying
+-- TakeWholeStack into MoveWholeStack.
 local function act(task)
-    local _, overrides, prevented = call_patched(ACT, task.move, function() world.acts = world.acts + 1 end)
+    local raw = task.move_raw
+    local _, overrides, prevented = call_patched(ACT, task.move, function()
+        world.acts = world.acts + 1
+        if world.raw[task.item].owner ~= task.bot.c then
+            if task.get_equip == nil then task.get_equip = raw.Equip end
+        elseif raw.ContainObjective == nil and raw.container ~= nil then
+            raw.ContainObjective = new_contain(raw.TakeWholeStack)
+        end
+    end)
     eq("Act callback returns nothing", overrides, 0)
     return prevented
+end
+
+-- The Equip the pick-up uses: fixed when the first Act built the GetItem step.
+local function pickup_equip(task)
+    if task.get_equip ~= nil then return task.get_equip end
+    return task.move.Equip
 end
 
 -- Vanilla picks the item up as the GetItem objective would: a pocket when Equip is off and one is free.
@@ -400,13 +515,34 @@ end
 local function collect(bot, task)
     priority(bot, task) -- the loop sorts its children before the selected one acts
     check("Act before the pick-up is not held off", act(task) == false)
-    pick_up(bot, task.item, task.move.Equip)
+    pick_up(bot, task.item, pickup_equip(task))
     return act(task)
 end
 
+-- The put-away step stores the item, and with it the rest of its pocket slot when the contain step's
+-- MoveWholeStack is true at the put (the MoveItem's TakeWholeStack if no contain step was built yet):
+-- every pocket item of its kind. An item in the hands goes alone. Items that leave end their own tasks.
 local function put_away(bot, task)
-    take_out(task.item)
-    remove_task(bot, task)
+    local c, kind = bot.raw, world.raw[task.item].kind
+    local whole = task.move_raw.TakeWholeStack
+    if task.move_raw.ContainObjective ~= nil then whole = task.move_raw.ContainObjective.MoveWholeStack end
+    local leaving = { task.item }
+    for _, held in ipairs(c.pockets) do
+        if whole and held == task.item then
+            leaving = {}
+            for _, other in ipairs(c.pockets) do
+                if world.raw[other].kind == kind then leaving[#leaving + 1] = other end
+            end
+            break
+        end
+    end
+    for _, item in ipairs(leaving) do
+        take_out(item)
+        world.stored[#world.stored + 1] = item
+        for i = #bot.tasks, 1, -1 do
+            if bot.tasks[i].item == item then table.remove(bot.tasks, i) end
+        end
+    end
 end
 
 -- Unpaused game time: the think hook fires every 0.1 s (the last step takes the remainder).
@@ -443,10 +579,9 @@ local function run_loop(bot, seconds, dt, observe)
         if selected ~= nil then
             if world.raw[selected.item].owner ~= bot.c then
                 act(selected)
-                pick_up(bot, selected.item, selected.move.Equip)
+                pick_up(bot, selected.item, pickup_equip(selected))
             elseif not act(selected) then
-                take_out(selected.item)
-                remove_value(bot.tasks, selected)
+                put_away(bot, selected)
             end
         end
         if observe then observe(selected) end
@@ -718,12 +853,12 @@ scenario("the route groups by destination, nearest neighbour first, unknown last
     for _, task in ipairs({ i1, i2, i3, i4, i5, i6 }) do task.vanilla = 29 end
     advance(1)
     local values, overrides = sort(bot)
-    near("B first item", values[i2], 59.5)
-    near("B second item", values[i5], 59.45)
-    near("then C (nearest to B), not A (nearest to the bot)", values[i3], 59.4)
-    near("A first item", values[i1], 59.35)
-    near("A second item", values[i4], 59.3)
-    near("unknown destination last", values[i6], 59.25)
+    near("B first item", values[i2], 59.9)
+    near("B second item", values[i5], 59.899)
+    near("then C (nearest to B), not A (nearest to the bot)", values[i3], 59.898)
+    near("A first item", values[i1], 59.897)
+    near("A second item", values[i4], 59.896)
+    near("unknown destination last", values[i6], 59.895)
     eq("loose item keeps vanilla while storing", values[stray], LOOSE)
     eq("six overrides (the loose item is not touched)", overrides, 6)
     check("put-away step runs while storing", act(i2) == false)
@@ -753,9 +888,11 @@ scenario("an item picked up while storing joins the end of the route", function(
     eq("Equip cleared while storing", w.tasks[3].move.Equip, false)
     advance(1)
     local values = sort(w.bot)
-    near("first", values[w.tasks[1]], 59.5)
-    near("second", values[w.tasks[2]], 59.45)
-    near("joined at the end", values[w.tasks[3]], 59.4)
+    near("first", values[w.tasks[1]], 59.9)
+    near("second", values[w.tasks[2]], 59.899)
+    near("joined at the end", values[w.tasks[3]], 59.898)
+    local pin = w.tasks[3].cleanup_raw.PreferredContainer
+    check("pinned to its known cabinet", pin ~= nil and pin.Item.ID == w.box.ID)
 end)
 
 scenario("store ends when the batch is put away, and gather starts clean", function()
@@ -1008,13 +1145,48 @@ scenario("an error whose text carries a stack traceback is logged once, first li
     eq("counted once", ProperCleanup.count.errors, 1)
 end)
 
-scenario("roundEnd forgets every bot", function()
+local function round_end()
+    world.hooks.roundEnd["ProperCleanup.roundEnd"]()
+end
+
+scenario("roundEnd drops a carried batch on the bot's own sub, never in an outpost or outside", function()
+    for _, case in ipairs({ { sub = "own", drops = 2 }, { sub = "outpost", drops = 0 }, { sub = "none", drops = 0 },
+        { sub = "unreadable", drops = 0 } }) do
+        load_mod()
+        local hull = new_hull()
+        local box = new_container("Toolbox", { X = 300, Y = 0 })
+        local bot = new_bot({ hull = hull, sub = case.sub == "unreadable" and "own" or case.sub })
+        local gear = new_item("Own wrench", { hull = hull })
+        pick_up(bot, gear, false)
+        local t1 = new_task(bot, new_item("Ammo", { hull = hull, pos = { X = 20, Y = 0 } }), { container = box })
+        local t2 = new_task(bot, new_item("Tape", { hull = hull, pos = { X = 40, Y = 0 } }), { container = box })
+        new_task(bot, new_item("Ore", { hull = hull, pos = { X = 60, Y = 0 } }), { container = box })
+        collect(bot, t1)
+        collect(bot, t2)
+        advance(0.5)
+        sort(bot) -- both carried items were seen just now: round end drops them anyway
+        if case.sub == "unreadable" then bot.raw.broken.Submarine = true end
+        round_end()
+        eq(case.sub .. ": drops", #world.drops, case.drops)
+        eq(case.sub .. ": forgotten", next(ProperCleanup.bots), nil)
+        check(case.sub .. ": own gear kept", world.raw[gear].owner == bot.c)
+        if case.drops > 0 then
+            check(case.sub .. ": logged", printed("Bot dropped Ammo: the round ended."))
+        else
+            eq(case.sub .. ": batch left in the pockets", #bot.raw.pockets, 3)
+        end
+    end
+    eq("unreadable submarine logged once", count_printed("error (logged once) in Submarine"), 1)
+end)
+
+scenario("roundEnd forgets every bot even when the release fails", function()
     load_mod()
     local w = gather_world(1)
     collect(w.bot, w.tasks[1])
-    check("state exists", state(w.bot) ~= nil)
-    world.hooks.roundEnd["ProperCleanup.roundEnd"]()
+    ProperCleanup.round_end = function() error("release failed") end
+    round_end()
     eq("forgotten", next(ProperCleanup.bots), nil)
+    eq("logged once", count_printed("error (logged once) in roundEnd: "), 1)
 end)
 
 scenario("without debug only the load line is logged; debug adds the events", function()
@@ -1059,7 +1231,20 @@ scenario("the status lists version, switch, patches, counters and bots", functio
     check("MoveItem patch", printed("patch MoveItemAct: on"))
     check("register status", printed("patch register_move_item: on"))
     check("objective manager registered", printed("patch register_objective_manager: on"))
-    check("counters", printed("counts: priority 3, applied 3, lowered 1, raised 0, move_act 2, equip_cleared 1, held 1"))
+    local counts = {}
+    for _, line in ipairs(world.printed) do
+        if line:find("counts: ", 1, true) then
+            for name, n in line:gmatch("([%a_]+) (%d+)") do counts[name] = tonumber(n) end
+        end
+    end
+    for _, name in ipairs(ProperCleanup.COUNTERS) do
+        check("counter " .. name .. " listed and counted", type(counts[name]) == "number"
+            and counts[name] == ProperCleanup.count[name], tostring(counts[name]))
+    end
+    eq("one pick-up held", counts.held, 1)
+    eq("one Equip cleared", counts.equip_cleared, 1)
+    eq("one carried item lowered", counts.lowered, 1)
+    eq("nothing raised while gathering", counts.raised, 0)
     check("bot line", printed("bot Bot: gather, carrying 1 (1 kinds)"))
     command("bogus")
     check("usage", printed("usage: propercleanup [on | off | debug on | debug off]"))
@@ -1177,17 +1362,18 @@ end)
 
 scenario("an incapacitated bot drops nothing for 10 s and resumes normally", function()
     load_mod()
-    for _, field in ipairs({ "IsUnconscious", "IsIncapacitated", "Stun" }) do
+    -- health_stun is CharacterHealth.Stun (a real stun: Character.Stun reads it too).
+    for _, field in ipairs({ "IsUnconscious", "IsIncapacitated", "health_stun" }) do
         local w = gather_world(2)
         collect(w.bot, w.tasks[1])
         advance(0.5)
         sort(w.bot)
-        w.bot.raw[field] = field == "Stun" and 3 or true
+        w.bot.raw[field] = field == "health_stun" and 3 or true
         advance(10) -- the AI does not run: no sorts, only the think hook
         eq(field .. ": nothing dropped", #world.drops, 0)
         eq(field .. ": still carrying", carrying(w.bot), 1)
         eq(field .. ": still gathering", phase(w.bot), "gather")
-        w.bot.raw[field] = field == "Stun" and 0 or false
+        w.bot.raw[field] = field == "health_stun" and 0 or false
         local values = sort(w.bot)
         near(field .. ": carried lowered again", values[w.tasks[1]], 0.5)
         eq(field .. ": loose gatherable", values[w.tasks[2]], LOOSE)
@@ -1352,7 +1538,7 @@ scenario("MoveItem.Act holds nothing without a recent priority callback", functi
     w = gather_world(2)
     priority(w.bot, w.tasks[1])
     check("first Act not held", act(w.tasks[1]) == false)
-    pick_up(w.bot, w.items[1], w.tasks[1].move.Equip)
+    pick_up(w.bot, w.items[1], pickup_equip(w.tasks[1]))
     advance(3.5) -- the loop stopped sorting
     check("priority callback 3.5 s ago: not held", act(w.tasks[1]) == false)
     priority(w.bot, w.tasks[1])
@@ -1383,6 +1569,568 @@ scenario("another order as current objective is untouched", function()
     eq("Equip unchanged", task.move.Equip, true)
     eq("no override", select(2, priority(bot, task)), 0)
     eq("no state", next(ProperCleanup.bots), nil)
+end)
+
+-- The bot's own supplies ----------------------------------------------------------------------------
+
+scenario("a loose item of a kind the bot already holds is left to vanilla, and its own stay", function()
+    load_mod()
+    local hull = new_hull()
+    local box = new_container("Cabinet", { X = 300, Y = 0 })
+    local bot = new_bot({ hull = hull })
+    local own = {}
+    for i = 1, 2 do
+        own[i] = new_item("Bandage", { hull = hull, kind = "bandage" })
+        pick_up(bot, own[i], false) -- the bot's own supplies, stacked in one pocket slot
+    end
+    local wrench = new_task(bot, new_item("Wrench", { hull = hull, pos = { X = 30, Y = 0 } }), { container = box })
+    local bandage = new_task(bot, new_item("Bandage", { hull = hull, pos = { X = 60, Y = 0 }, kind = "bandage" }),
+        { container = box })
+    local bandage_id = world.raw[bandage.item].ID
+    local wrench_tracked, held_while_carrying = false, false
+    run_loop(bot, 12, 0.5, function()
+        local s = state(bot)
+        if s ~= nil and s.carried[world.raw[wrench.item].ID] ~= nil then wrench_tracked = true end
+        check("the loose bandage is never tracked", s == nil or s.carried[bandage_id] == nil)
+        eq("its Equip is untouched", bandage.move.Equip, true)
+        if phase(bot) == "gather" and carrying(bot) > 0 and world.raw[bandage.item].owner == nil then
+            near("not gatherable while the wrench is carried", bandage.cleanup.Priority, 0.25)
+            held_while_carrying = true
+        end
+    end)
+    check("the wrench was gathered", wrench_tracked)
+    check("the bandage was held while the wrench was carried", held_while_carrying)
+    check("vanilla put the loose bandage away in the end", world.raw[bandage.item].owner == nil and #bot.tasks == 0)
+    for i = 1, 2 do check("own bandage " .. i .. " still in a pocket", world.raw[own[i]].owner == bot.c) end
+    eq("the game never had to switch Equip back on", world.equip_switched, nil)
+end)
+
+scenario("two loose items of one kind, none owned before, are both batch items", function()
+    load_mod()
+    local w = gather_world(0)
+    local a = new_task(w.bot, new_item("Bandage", { hull = w.hull, pos = { X = 20, Y = 0 }, kind = "bandage" }),
+        { container = w.box })
+    local b = new_task(w.bot, new_item("Bandage", { hull = w.hull, pos = { X = 40, Y = 0 }, kind = "bandage" }),
+        { container = w.box })
+    priority(w.bot, a)
+    check("first Act not held", act(a) == false)
+    pick_up(w.bot, a.item, pickup_equip(a))
+    -- The other bandage is sorted after the pick-up, before the first one's next Act tracks it.
+    advance(1.1)
+    eq("the second still gatherable", (priority(w.bot, b)), LOOSE)
+    check("the first is held once tracked", act(a) == true)
+    check("the second is held too", collect(w.bot, b) == true)
+    eq("both tracked", carrying(w.bot), 2)
+    eq("both stacked in one pocket slot", #w.bot.raw.pockets, 2)
+    eq("both Equip cleared", tostring(a.move.Equip) .. tostring(b.move.Equip), "falsefalse")
+end)
+
+scenario("own supplies are judged from the inventory at the time, not from an earlier sighting", function()
+    load_mod()
+    local w = gather_world(2)
+    local bandage = new_task(w.bot, new_item("Bandage", { hull = w.hull, pos = { X = 60, Y = 0 }, kind = "bandage" }),
+        { container = w.box })
+    eq("seen loose, gatherable", (priority(w.bot, bandage)), LOOSE)
+    local own = new_item("Bandage", { hull = w.hull, kind = "bandage" })
+    pick_up(w.bot, own, false) -- the bot gets a bandage of its own
+    advance(1.1)
+    pick_up(w.bot, bandage.item, false) -- lands in the same pocket slot
+    local value, n = priority(w.bot, bandage)
+    eq("vanilla carried priority", value, CARRIED)
+    eq("no override", n, 0)
+    eq("not tracked", carrying(w.bot), 0)
+    check("its Act is not held", act(bandage) == false)
+end)
+
+-- At the put-away: own items that joined a batch item's pocket slot after the pick-up decision.
+
+local function is_stored(item)
+    for _, stored in ipairs(world.stored) do
+        if stored == item then return true end
+    end
+    return false
+end
+
+local function bandage_task(w, x)
+    return new_task(w.bot, new_item("Bandage", { hull = w.hull, pos = { X = x, Y = 0 }, kind = "bandage" }),
+        { container = w.box })
+end
+
+scenario("R1: an own item that arrives during the walk stays when the gathered one is put away", function()
+    load_mod()
+    local w = gather_world(0)
+    local bandage = bandage_task(w, 60)
+    priority(w.bot, bandage)
+    check("first Act not held", act(bandage) == false)
+    eq("the pick-up step is built with Equip off", bandage.get_equip, false)
+    local own = new_item("Bandage", { hull = w.hull, kind = "bandage" })
+    pick_up(w.bot, own, false) -- the bot gets a bandage of its own during the walk
+    advance(1.1)
+    priority(w.bot, bandage)
+    act(bandage)
+    pick_up(w.bot, bandage.item, pickup_equip(bandage))
+    eq("stacked in one pocket slot", #w.bot.raw.pockets, 2)
+    run_loop(w.bot, 12, 0.5)
+    check("own bandage still in a pocket", world.raw[own].owner == w.bot.c)
+    check("gathered bandage in the cabinet", is_stored(bandage.item))
+end)
+
+scenario("R2: an own item that stacks onto a pocketed batch item stays when it is put away", function()
+    load_mod()
+    local w = gather_world(1)
+    local bandage = bandage_task(w, 60)
+    collect(w.bot, w.tasks[1])
+    collect(w.bot, bandage)
+    local own = new_item("Bandage", { hull = w.hull, kind = "bandage" })
+    pick_up(w.bot, own, false) -- stacks onto the gathered bandage
+    run_loop(w.bot, 12, 0.5)
+    check("own bandage still in a pocket", world.raw[own].owner == w.bot.c)
+    check("gathered bandage in the cabinet", is_stored(bandage.item))
+    check("the other batch item in the cabinet", is_stored(w.items[1]))
+end)
+
+scenario("an own item that arrives after the put-away step was built stays too", function()
+    load_mod()
+    local w = gather_world(1)
+    local bandage = bandage_task(w, 60)
+    collect(w.bot, w.tasks[1])
+    collect(w.bot, bandage)
+    advance(2.5)
+    sort(w.bot)
+    eq("storing", phase(w.bot), "store")
+    check("put-away step runs", act(bandage) == false)
+    local contain = bandage.move_raw.ContainObjective
+    -- The game does not run MoveItem.Act (or its patch) again while the contain step exists
+    -- (AIObjective.TryComplete), so the step must already be built to move one item.
+    check("the contain step is built to move one item", contain ~= nil and contain.MoveWholeStack == false)
+    local own = new_item("Bandage", { hull = w.hull, kind = "bandage" })
+    pick_up(w.bot, own, false) -- arrives during the walk to the cabinet; no further Act runs
+    put_away(w.bot, bandage)
+    check("own bandage still in a pocket", world.raw[own].owner == w.bot.c)
+    check("gathered bandage in the cabinet", is_stored(bandage.item))
+end)
+
+scenario("R1 for an item vanilla already pockets (Equip off): the own one stays", function()
+    load_mod()
+    local w = gather_world(0)
+    local pill = new_task(w.bot, new_item("Pill", { hull = w.hull, pos = { X = 60, Y = 0 }, kind = "pill" }),
+        { container = w.box, equip = false })
+    priority(w.bot, pill)
+    check("first Act not held", act(pill) == false)
+    eq("the pick-up step is built with Equip off", pill.get_equip, false)
+    local own = new_item("Pill", { hull = w.hull, kind = "pill" })
+    pick_up(w.bot, own, false) -- the bot gets a pill of its own during the walk
+    advance(1.1)
+    priority(w.bot, pill)
+    act(pill)
+    pick_up(w.bot, pill.item, pickup_equip(pill))
+    run_loop(w.bot, 12, 0.5)
+    check("own pill still in a pocket", world.raw[own].owner == w.bot.c)
+    check("gathered pill in the cabinet", is_stored(pill.item))
+end)
+
+scenario("a gathered stack is put away one item at a time, and all of it", function()
+    load_mod()
+    local w = gather_world(0)
+    local tasks = {}
+    for i = 1, 5 do
+        tasks[i] = bandage_task(w, 10 * i)
+        collect(w.bot, tasks[i])
+    end
+    eq("five carried", carrying(w.bot), 5)
+    advance(2.5)
+    sort(w.bot)
+    eq("storing", phase(w.bot), "store")
+    check("put-away step runs", act(tasks[1]) == false)
+    eq("TakeWholeStack cleared", tasks[1].move_raw.TakeWholeStack, false)
+    put_away(w.bot, tasks[1])
+    eq("one item stored by one put", #world.stored, 1)
+    run_loop(w.bot, 20, 0.5)
+    eq("all five stored in the end", #world.stored, 5)
+    eq("pockets empty", #w.bot.raw.pockets, 0)
+    advance(11)
+    sort(w.bot)
+    eq("no steered marks left once the batch is gone", next(state(w.bot).steered), nil)
+end)
+
+scenario("an unreadable inventory at the put-away moves one item at a time", function()
+    load_mod()
+    local w = gather_world(0)
+    local a, b = bandage_task(w, 20), bandage_task(w, 40)
+    collect(w.bot, a)
+    collect(w.bot, b)
+    advance(2.5)
+    sort(w.bot)
+    eq("storing", phase(w.bot), "store")
+    w.bot.raw.broken.AllItems = true
+    check("put-away step runs", act(a) == false)
+    eq("TakeWholeStack cleared", a.move_raw.TakeWholeStack, false)
+    put_away(w.bot, a)
+    eq("one item stored", #world.stored, 1)
+    eq("the other still in a pocket", #w.bot.raw.pockets, 1)
+end)
+
+scenario("an item put away a moment ago is never pulled back out of the cabinet", function()
+    for _, how in ipairs({ "off", "round end" }) do
+        load_mod()
+        local w = gather_world(2)
+        collect(w.bot, w.tasks[1])
+        collect(w.bot, w.tasks[2])
+        advance(2.5)
+        sort(w.bot)
+        eq(how .. ": storing", phase(w.bot), "store")
+        advance(1.6) -- no sorts: both unseen for 1.6 s; the think sweeps keep them, still owned
+        put_away(w.bot, w.tasks[1]) -- stored; the record keeps it until the next sweep
+        check(how .. ": still on the record", state(w.bot).carried[world.raw[w.items[1]].ID] ~= nil)
+        if how == "off" then command("off") else round_end() end
+        check(how .. ": still in the cabinet", is_stored(w.items[1]))
+        eq(how .. ": only the carried one dropped", #world.drops, 1)
+        check(how .. ": the carried one", world.drops[1] and world.drops[1].item == w.items[2])
+    end
+end)
+
+scenario("an unreadable inventory leaves the item to vanilla", function()
+    load_mod()
+    local w = gather_world(2)
+    w.bot.raw.broken.AllItems = true
+    check("not held", collect(w.bot, w.tasks[1]) == false)
+    eq("Equip untouched", w.tasks[1].move.Equip, true)
+    advance(0.5)
+    local values, overrides = sort(w.bot)
+    eq("no override", overrides, 0)
+    eq("carried at vanilla", values[w.tasks[1]], CARRIED)
+    eq("not tracked", carrying(w.bot), 0)
+    eq("logged once", count_printed("error (logged once) in Inventory.AllItems"), 1)
+end)
+
+-- On, off and round end ------------------------------------------------------------------------------
+
+scenario("propercleanup on when already on changes nothing", function()
+    load_mod()
+    local w = gather_world(3)
+    collect(w.bot, w.tasks[1])
+    collect(w.bot, w.tasks[2])
+    remove_task(w.bot, w.tasks[1]) -- its task is gone: the orphan drop is due in 6 s
+    advance(0.5)
+    sort(w.bot)
+    local before = state(w.bot)
+    command("on")
+    command("on")
+    eq("says so twice", count_printed("batching is already on."), 2)
+    eq("no switch line", count_printed("batching on."), 0)
+    check("the same record", state(w.bot) == before)
+    eq("still carrying both", carrying(w.bot), 2)
+    eq("nothing dropped", #world.drops, 0)
+    think_for(6)
+    eq("the orphan is still dropped on time", #world.drops, 1)
+    check("the orphan only", world.drops[1] and world.drops[1].item == w.items[1])
+end)
+
+scenario("propercleanup off drops what has no task, leaves the rest to vanilla, then is inert", function()
+    load_mod()
+    local w = gather_world(3)
+    collect(w.bot, w.tasks[1])
+    collect(w.bot, w.tasks[2])
+    remove_task(w.bot, w.tasks[1]) -- its task is gone: awaiting the orphan drop
+    for _ = 1, 3 do
+        advance(1)
+        sort(w.bot)
+    end
+    advance(1.2) -- the other item was seen 1.2 s ago: its task still exists
+    command("off")
+    eq("one drop", #world.drops, 1)
+    check("the item with no task", world.drops[1] and world.drops[1].item == w.items[1])
+    check("logged", printed("Bot dropped Item 1: batching was switched off."))
+    check("the other stays with the bot for vanilla", world.raw[w.items[2]].owner == w.bot.c)
+    check("switched off", printed("batching off."))
+    eq("state forgotten", next(ProperCleanup.bots), nil)
+    command("off")
+    check("already off said", printed("batching is already off."))
+    think_for(10)
+    eq("inert: no more drops", #world.drops, 1)
+    local _, n = priority(w.bot, w.tasks[2])
+    eq("inert: no override", n, 0)
+end)
+
+scenario("propercleanup off drops nothing from a character a player just took over", function()
+    load_mod()
+    local w = gather_world(2)
+    collect(w.bot, w.tasks[1])
+    remove_task(w.bot, w.tasks[1]) -- unseen from here on
+    advance(2.5)
+    sort(w.bot)
+    w.bot.raw.IsBot = false -- a player takes over; the think hook has not forgotten the bot yet
+    command("off")
+    eq("nothing dropped", #world.drops, 0)
+    eq("forgotten", next(ProperCleanup.bots), nil)
+end)
+
+-- Incapacity -------------------------------------------------------------------------------------------
+
+scenario("a ragdolled bot is active, a stunned one is down", function()
+    load_mod()
+    local w = gather_world(1)
+    collect(w.bot, w.tasks[1])
+    remove_task(w.bot, w.tasks[1]) -- orphaned
+    w.bot.raw.ragdolled = true
+    eq("Character.Stun reads 1 while ragdolled", w.bot.c.Stun, 1)
+    think_for(6.5)
+    eq("ragdolled: its AI runs, the orphan is dropped on time", #world.drops, 1)
+    load_mod()
+    w = gather_world(1)
+    collect(w.bot, w.tasks[1])
+    remove_task(w.bot, w.tasks[1])
+    w.bot.raw.health_stun = 3
+    think_for(10)
+    eq("stunned: down, nothing dropped", #world.drops, 0)
+    eq("stunned: still carrying", carrying(w.bot), 1)
+end)
+
+-- Route: pinned cabinets, priorities, positions ---------------------------------------------------------
+
+scenario("storing pins each item's routed cabinet once, never while gathering, never without one", function()
+    load_mod()
+    local hull = new_hull()
+    local bot = new_bot({ hull = hull })
+    local near_cab = new_container("Near cabinet", { X = 300, Y = 0 })
+    local far_cab = new_container("Far cabinet", { X = 900, Y = 0 })
+    local other = new_container("Other cabinet", { X = 1300, Y = 0 })
+    local a = new_task(bot, new_item("Wrench", { hull = hull, pos = { X = 10, Y = 0 } }), { container = near_cab })
+    local b = new_task(bot, new_item("Ammo", { hull = hull, pos = { X = 20, Y = 0 } }), { container = far_cab })
+    local u = new_task(bot, new_item("Mystery", { hull = hull, pos = { X = 30, Y = 0 } }), {})
+    local writes = 0
+    for _, task in ipairs({ a, b, u }) do
+        local mt = getmetatable(task.cleanup)
+        local write = mt.__newindex
+        mt.__newindex = function(t, key, value)
+            if key == "PreferredContainer" then writes = writes + 1 end
+            write(t, key, value)
+        end
+    end
+    for _, task in ipairs({ a, b, u }) do collect(bot, task) end
+    advance(1)
+    sort(bot)
+    eq("no pin while gathering", writes, 0)
+    advance(1.5)
+    sort(bot)
+    eq("storing", phase(bot), "store")
+    local pin_a, pin_b = a.cleanup_raw.PreferredContainer, b.cleanup_raw.PreferredContainer
+    check("first item pinned to its routed cabinet", pin_a ~= nil and pin_a.Item.ID == near_cab.ID)
+    check("second item pinned to its routed cabinet", pin_b ~= nil and pin_b.Item.ID == far_cab.ID)
+    eq("no pin without a known destination", u.cleanup_raw.PreferredContainer, nil)
+    for _ = 1, 3 do
+        advance(1)
+        sort(bot)
+    end
+    eq("pinned once per item", writes, 2)
+    -- The bot stands at the far end; vanilla resets the ammo's objective and would pick the cabinet
+    -- nearest to it.
+    bot.raw.x = 1250
+    eq("the re-pick uses the pinned cabinet", reset_task(bot, b, { near_cab, far_cab, other }), far_cab)
+    eq("an unpinned item re-picks from where the bot stands", reset_task(bot, u, { near_cab, far_cab, other }), other)
+end)
+
+scenario("store priorities stay distinct along the route, down to the floor", function()
+    load_mod()
+    local hull = new_hull()
+    local bot = new_bot({ hull = hull })
+    local cab_a = new_container("Cabinet A", { X = 300, Y = 0 })
+    local cab_b = new_container("Cabinet B", { X = -500, Y = 0 })
+    local kinds = { "wrench", "bandage", "ore" }
+    local tasks = {}
+    for i = 1, 25 do
+        local kind = kinds[(i - 1) % 3 + 1]
+        tasks[i] = new_task(bot, new_item(kind .. " " .. i, { hull = hull, pos = { X = 10, Y = 0 }, kind = kind }),
+            { container = (i % 2 == 0) and cab_a or cab_b })
+    end
+    for _, task in ipairs(tasks) do collect(bot, task) end
+    eq("25 carried", carrying(bot), 25)
+    advance(2.5)
+    sort(bot)
+    eq("storing", phase(bot), "store")
+    advance(1)
+    local values = sort(bot)
+    local s = state(bot)
+    local by_rank = {}
+    for _, task in ipairs(tasks) do
+        local entry = s.carried[world.raw[task.item].ID]
+        by_rank[entry.rank + 1] = task
+    end
+    for rank = 1, 25 do
+        local value = values[by_rank[rank]]
+        check("rank " .. rank .. " between 59 and 60", value > 59 and value < 60, tostring(value))
+        if rank > 1 then
+            check("rank " .. rank .. " below rank " .. (rank - 1), value < values[by_rank[rank - 1]],
+                tostring(value) .. " vs " .. tostring(values[by_rank[rank - 1]]))
+        end
+    end
+    s.next_rank = 1000 -- far down a long route
+    local late = new_task(bot, new_item("Tape", { hull = hull, pos = { X = 10, Y = 0 } }), { container = cab_a })
+    collect(bot, late)
+    advance(0.5)
+    near("past rank 850 the floor holds", (priority(bot, late)), 59.05)
+end)
+
+scenario("the route measures every distance when it is built, on a moving submarine", function()
+    load_mod()
+    command("debug", "on")
+    local hull = new_hull()
+    local bot = new_bot({ hull = hull })
+    local cab_a = new_container("Cabinet A", { X = -400, Y = 0 })
+    local cab_b = new_container("Cabinet B", { X = 300, Y = 0 })
+    collect(bot, new_task(bot, new_item("Ammo", { hull = hull, pos = { X = 10, Y = 0 } }), { container = cab_a }))
+    collect(bot, new_task(bot, new_item("Wrench", { hull = hull, pos = { X = 20, Y = 0 } }), { container = cab_b }))
+    world.ox = -2000 -- the sub moved since the cabinets were seen: every world position shifts
+    advance(2.5)
+    sort(bot)
+    eq("storing", phase(bot), "store")
+    check("nearest cabinet first by the positions now", printed("route: Wrench -> Cabinet B, Ammo -> Cabinet A"))
+end)
+
+scenario("a destination whose position cannot be read goes last", function()
+    load_mod()
+    command("debug", "on")
+    local hull = new_hull()
+    local bot = new_bot({ hull = hull })
+    local cab_a = new_container("Cabinet A", { X = 900, Y = 0 })
+    local cab_b = new_container("Cabinet B", { X = 300, Y = 0 })
+    collect(bot, new_task(bot, new_item("Ammo", { hull = hull, pos = { X = 10, Y = 0 } }), { container = cab_a }))
+    collect(bot, new_task(bot, new_item("Wrench", { hull = hull, pos = { X = 20, Y = 0 } }), { container = cab_b }))
+    cab_b.position_fails = true
+    advance(2.5)
+    sort(bot)
+    check("listed last as unknown", printed("route: Ammo -> Cabinet A, Wrench -> unknown container"))
+    eq("logged once", count_printed("error (logged once) in TargetContainer.WorldPosition"), 1)
+end)
+
+-- Guards -------------------------------------------------------------------------------------------------
+
+scenario("a near loose item vanilla scores 0 never holds the gather open", function()
+    load_mod()
+    local w = gather_world(1)
+    local unwanted = new_task(w.bot, new_item("Flare", { hull = w.hull, pos = { X = 40, Y = 0 } }),
+        { container = w.box, vanilla = 0 })
+    collect(w.bot, w.tasks[1])
+    advance(1)
+    local values = sort(w.bot)
+    eq("stays 0 while carrying", values[unwanted], 0)
+    eq("gathering after 1 s", phase(w.bot), "gather")
+    advance(1.1)
+    values = sort(w.bot)
+    eq("storing after the settle time", phase(w.bot), "store")
+    eq("still 0", values[unwanted], 0)
+end)
+
+scenario("a carried batch item vanilla scores 0 stays 0 in both phases", function()
+    load_mod()
+    local w = gather_world(2)
+    collect(w.bot, w.tasks[1])
+    collect(w.bot, w.tasks[2])
+    w.tasks[1].vanilla = 0
+    advance(0.5)
+    local value, n = priority(w.bot, w.tasks[1])
+    eq("gather: stays 0", value, 0)
+    eq("gather: no override", n, 0)
+    advance(2)
+    sort(w.bot)
+    eq("storing", phase(w.bot), "store")
+    advance(0.5)
+    value, n = priority(w.bot, w.tasks[1])
+    eq("store: stays 0", value, 0)
+    eq("store: no override", n, 0)
+    check("store: the other is raised", (priority(w.bot, w.tasks[2])) > CARRIED)
+end)
+
+scenario("a MoveItem that is not a cleanup item's put-away step is untouched", function()
+    for _, source in ipairs({ "none", { __type = "Barotrauma.AIObjectiveLoadItem" } }) do
+        load_mod()
+        local label = source == "none" and "no SourceObjective" or "another objective"
+        local w = gather_world(1)
+        local foreign = new_task(w.bot, new_item("Fuel rod", { hull = w.hull, pos = { X = 40, Y = 0 } }),
+            { container = w.box, source = source })
+        remove_task(w.bot, foreign) -- not one of the loop's children
+        check(label .. ": not held", act(foreign) == false)
+        eq(label .. ": no state", next(ProperCleanup.bots), nil)
+        sort(w.bot) -- the priority callback has run for this bot
+        check(label .. ": not held after a sort", act(foreign) == false)
+        eq(label .. ": Equip untouched", foreign.move.Equip, true)
+        local id = world.raw[foreign.item].ID
+        check(label .. ": never seen loose", state(w.bot).seen_loose[id] == nil)
+        pick_up(w.bot, foreign.item, true)
+        check(label .. ": not held once carried", act(foreign) == false)
+        eq(label .. ": not tracked", carrying(w.bot), 0)
+    end
+end)
+
+scenario("a removed bot is forgotten without dropping anything", function()
+    load_mod()
+    local w = gather_world(1)
+    collect(w.bot, w.tasks[1])
+    remove_task(w.bot, w.tasks[1])
+    w.bot.raw.Removed = true
+    think_for(10)
+    eq("no drop", #world.drops, 0)
+    eq("forgotten", state(w.bot), nil)
+end)
+
+scenario("a character state that cannot be read keeps the batch, logged once", function()
+    load_mod()
+    local w = gather_world(2)
+    collect(w.bot, w.tasks[1])
+    advance(0.5)
+    sort(w.bot)
+    w.bot.raw.broken.IsDead = true -- only the think hook runs from here
+    think_for(3)
+    check("record kept", state(w.bot) ~= nil)
+    eq("still carrying", carrying(w.bot), 1)
+    eq("nothing dropped", #world.drops, 0)
+    eq("logged once", count_printed("error (logged once) in character: "), 1)
+end)
+
+scenario("a loose sighting expires after 10 s unseen: owned later, the item stays vanilla", function()
+    load_mod()
+    local w = gather_world(2)
+    sort(w.bot) -- both seen loose
+    remove_task(w.bot, w.tasks[2]) -- no more sightings of the second
+    think_for(11)
+    pick_up(w.bot, w.items[2], false) -- in the bot's pocket for another reason
+    w.bot.tasks[#w.bot.tasks + 1] = w.tasks[2]
+    local value, n = priority(w.bot, w.tasks[2])
+    eq("vanilla carried priority", value, CARRIED)
+    eq("no override", n, 0)
+    eq("not tracked", carrying(w.bot), 0)
+    check("its Act is not held", act(w.tasks[2]) == false)
+end)
+
+scenario("an item another bot carries is never this bot's, and cannot hold its gather open", function()
+    load_mod()
+    local hull = new_hull()
+    local box = new_container("Toolbox", { X = 300, Y = 0 })
+    local a, b = new_bot({ hull = hull, name = "A" }), new_bot({ hull = hull, name = "B" })
+    local mine = new_task(a, new_item("Wrench", { hull = hull, pos = { X = 20, Y = 0 } }), { container = box })
+    local pliers = new_item("Pliers", { hull = hull, pos = { X = 40, Y = 0 } })
+    local listed = new_task(a, pliers, { container = box }) -- A's loop still lists it
+    collect(a, mine)
+    collect(b, new_task(b, pliers, { container = box })) -- B gathers it first
+    local id = world.raw[pliers].ID
+    for _ = 1, 3 do
+        advance(0.5)
+        local values = sort(a)
+        sort(b)
+        check("never raised by A", values[listed] <= LOOSE, tostring(values[listed]))
+        check("never tracked by A", state(a).carried[id] == nil)
+    end
+    check("B carries it", state(b).carried[id] ~= nil)
+    eq("A still gathering while its task lists it", phase(a), "gather")
+    remove_task(a, listed) -- vanilla abandons A's task: the item is in another inventory
+    advance(1)
+    sort(a)
+    eq("A gathering 1 s later", phase(a), "gather")
+    advance(1.1)
+    sort(a)
+    eq("A storing after the settle time", phase(a), "store")
+    check("never tracked by A", state(a).carried[id] == nil)
+    check("B still carries it", world.raw[pliers].owner == b.c)
 end)
 
 -- Runner ------------------------------------------------------------------------------------------

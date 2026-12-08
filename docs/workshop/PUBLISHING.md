@@ -10,9 +10,8 @@ Steps that name no line number name a UI element only.
 - [ ] The in-game test in [TESTING.md](../../TESTING.md) passes. Don't upload before it does.
 - [ ] The preview image is `docs/workshop/previews/proper-cleanup.png`: 512x512, under 1 MB (the game refuses
   a larger file: `EnglishVanilla.xml:230`). `pwsh -File docs/workshop/make_preview.ps1` redraws it.
-- [ ] The source link in the description works: `https://github.com/Co0pDawg/Baro-Proper-Cleanup`. The repo
-  did not exist when this was written. Create it (ask first, it is outward-facing) or remove the "Source"
-  section from `docs/workshop/proper-cleanup.bbcode` before publishing.
+- [ ] Check that the source link in the description opens and the repo is public:
+  `https://github.com/Co0pDawg/Baro-Proper-Cleanup`.
 - [ ] Copy `ProperCleanup/` to `<Barotrauma>/LocalMods/ProperCleanup`. Replace any old copy completely.
 
 ### Two things the publish button does to the filelist
