@@ -2,7 +2,7 @@
 
 ## 0.1.1
 
-- New console command `propercleanup perf on` / `perf off` / `perf`: times the mod's own work (each patch callback, the per-frame hook, and the costlier steps inside them) and reports calls, total and longest time, and the mod's time per frame. It is off by default and costs nothing while off. Use it when the game hitches to see whether this mod is involved.
+- New console command `propercleanup perf on` / `perf off` / `perf`: times the mod's own work (each patch callback, the per-frame hook, and the costlier steps inside them) and reports calls, total and longest time, and the mod's time per frame. It is off by default; while off it adds only a couple of function calls per callback. Use it when the game hitches to see whether this mod is involved.
 - No change to how bots behave.
 - Measured in one 43-minute round (one developer, Advanced AI enabled, few loose items): about 2.3 seconds of mod time in total, worst frame 19.7 ms, none at 50 ms or more. A sub with very many loose items has not been measured.
 

@@ -35,8 +35,8 @@ Steps that name no line number name a UI element only.
 | "Preview Image", "Browse..." | `EnglishVanilla.xml:205-206` | `docs/workshop/previews/proper-cleanup.png` |
 | "Title" | `EnglishVanilla.xml:201` | Leave it: `Proper Cleanup` |
 | "Description" | `EnglishVanilla.xml:202` | Paste all of `docs/workshop/proper-cleanup.bbcode` |
-| "Mod version" | `EnglishVanilla.xml:283` | Check it reads `0.1.0`, the filelist's `modversion` |
-| "Change note" | `EnglishVanilla.xml:211` | The 0.1.0 section of `CHANGELOG.md`, without the `#`, `**` and backtick marks |
+| "Mod version" | `EnglishVanilla.xml:283` | Check it reads the filelist's `modversion` (`0.1.1` now) |
+| "Change note" | `EnglishVanilla.xml:211` | The section of `CHANGELOG.md` for that version, without the `#`, `**` and backtick marks |
 | "Tags" | `EnglishVanilla.xml:203`, `9474-9475` | "Gameplay mechanics" and "QOL" |
 | "Visibility" | `EnglishVanilla.xml:259`, `263` | "Hidden" |
 
@@ -68,7 +68,7 @@ On the item's Steam page *(Steam)*, use "Add/Remove Required Items" to add **Lua
 2. The game downloads and installs the Workshop copy right after the publish, so it should already be
    listed. Subscribe to the Hidden item on Steam only if it is missing (the owner can see Hidden items).
    Enable the Workshop copy.
-3. Start a round and open the console (F3). Check the load line `[ProperCleanup] loaded (v0.1.0)` and that
+3. Start a round and open the console (F3). Check the load line `[ProperCleanup] loaded (v<version>)` shows the version you published and that
    `propercleanup` prints its status.
 4. Disable the Workshop copy and enable the LocalMods copy again for development.
 

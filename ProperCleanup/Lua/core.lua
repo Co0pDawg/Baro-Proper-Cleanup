@@ -73,6 +73,7 @@ function PC.perf_reset()
     local perf = PC.perf
     perf.sections = {} -- name -> { calls, total, max } in seconds
     perf.since = os.clock()
+    perf.stopped = nil -- set by "perf off", so the report keeps the measured span
     perf.frame, perf.frames, perf.max_frame = 0, 0, 0
     perf.over = {}
     for i = 1, #PC.PERF_FRAME_MS do perf.over[i] = 0 end
@@ -731,7 +732,7 @@ PC.USAGE = "propercleanup [on | off | debug on | debug off | perf | perf on | pe
 -- call; then the mod's time per frame.
 function PC.perf_lines()
     local perf = PC.perf
-    local seconds = os.clock() - perf.since
+    local seconds = (perf.on and os.clock() or perf.stopped or os.clock()) - perf.since
     local lines = { string.format("timing %s for %.0f s, %d bot(s) batching", perf.on and "on" or "off", seconds,
         count_of(PC.bots)) }
     for _, name in ipairs(sorted_keys(perf.sections)) do
@@ -769,7 +770,7 @@ function PC.command(args)
         PC.log("debug " .. value .. ".")
     elseif verb == "perf" and (value == "on" or value == "off") then
         PC.perf.on = value == "on"
-        if PC.perf.on then PC.perf_reset() end
+        if PC.perf.on then PC.perf_reset() else PC.perf.stopped = os.clock() end
         PC.log("timing " .. value .. "." .. (PC.perf.on and " Play, then type propercleanup perf." or ""))
     elseif verb == "perf" and value == nil then
         for _, line in ipairs(PC.perf_lines()) do PC.log(line) end

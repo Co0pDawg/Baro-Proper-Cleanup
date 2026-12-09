@@ -2171,6 +2171,49 @@ scenario("propercleanup perf on times the callbacks and the report lists them", 
     eq("on again starts from zero", next(ProperCleanup.perf.sections), nil)
 end)
 
+-- The scenario below swaps os.clock for a fake one, so the reported numbers are exact.
+-- luacheck: push ignore 122
+scenario("the timing report gives the right numbers", function()
+    load_mod()
+    local real_clock, fake = os.clock, 100
+    os.clock = function() return fake end
+    local ok, err = pcall(function()
+        command("perf", "on")
+        local started = ProperCleanup.perf_begin()
+        eq("begin returns the clock", started, 100)
+        fake = 100.010
+        ProperCleanup.perf_end("step", started, true) -- 10 ms, a callback
+        started = ProperCleanup.perf_begin()
+        fake = 100.040
+        ProperCleanup.perf_end("step", started, true) -- 30 ms, a callback
+        started = ProperCleanup.perf_begin()
+        fake = 100.045
+        ProperCleanup.perf_end("  inner", started) -- 5 ms inside a callback: not added to the frame
+        local step = ProperCleanup.perf.sections["step"]
+        eq("calls", step.calls, 2)
+        near("total", step.total, 0.040)
+        near("max", step.max, 0.030)
+        near("frame sum counts callbacks only, once each", ProperCleanup.perf.frame, 0.040)
+        ProperCleanup.perf_frame()
+        near("worst frame in ms", ProperCleanup.perf.max_frame, 40)
+        eq("frame closed", ProperCleanup.perf.frame, 0)
+        fake = 110
+        command("perf")
+        check("header", printed("timing on for 10 s"))
+        check("step line", printed("step: 2 calls (0/s), total 40 ms, avg 20.000 ms, max 30.0 ms"))
+        check("inner line", printed("  inner: 1 calls (0/s), total 5 ms, avg 5.000 ms, max 5.0 ms"))
+        check("frames line", printed("frames: 1, worst 40.0 ms of mod time, 1 at 16 ms or more, 0 at 50 ms or more, "
+            .. "0 at 100 ms or more"))
+        command("perf", "off")
+        fake = 200
+        command("perf")
+        check("the span stops at perf off", printed("timing off for 10 s"))
+    end)
+    os.clock = real_clock
+    if not ok then error(err, 0) end
+end)
+-- luacheck: pop
+
 -- Runner ------------------------------------------------------------------------------------------
 
 for _, s in ipairs(scenarios) do
