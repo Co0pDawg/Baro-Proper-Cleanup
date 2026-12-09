@@ -13,7 +13,7 @@ Agents can't launch the game, so a person runs these checks. Mark each line **pa
 
 | # | Area | Do | Expect |
 |---|---|---|---|
-| 0 | Load | Start the round and read the console. Type `propercleanup`. | The line `[ProperCleanup] loaded (v0.1.0). Type propercleanup in the console.` No red lines mentioning ProperCleanup. The status shows `patch GetPriority: on`, `patch MoveItemAct: on` and `batching on`. |
+| 0 | Load | Start the round and read the console. Type `propercleanup`. | The line `[ProperCleanup] loaded (v0.1.1). Type propercleanup in the console.` No red lines mentioning ProperCleanup. The status shows `patch GetPriority: on`, `patch MoveItemAct: on` and `batching on`. |
 | 1 | Order gate | Give a bot **Clean up items** with some items on the floor, wait 10 s, type `propercleanup`. | `applied` and `move_act` in the counts rise above 0. If `priority` rises but `applied` stays 0, the order check fails in game: note it, the mod does nothing. |
 | 2 | A/B timing | Drop 10 mixed items in one room (wrench, screwdriver, ammo, ore, a bandage, morphine, and so on). `propercleanup off`, order one bot to **Clean up items**, and time it until the floor is clear; count its trips to cabinets. Drop the same 10 again, `propercleanup on`, and repeat. | With `off`: vanilla, one item per trip. With `on`: fewer trips (several items each) and a shorter time. Write down both times and trip counts. |
 | 3 | Pockets | During check 2 with `propercleanup debug on`, read the `picked up` lines. | Each says `(in a pocket)`, the wrench and screwdriver included. |
@@ -41,5 +41,6 @@ Agents can't launch the game, so a person runs these checks. Mark each line **pa
 | 21 | Campaign round end | In a single-player campaign, leave a level while a bot on your sub carries 3 or more gathered items. In the next round, open its inventory. | The gathered items are on the sub's floor or already stored, not in the bot's pockets. If they are still in its pockets, the round-end drop came after the campaign saved: note it. |
 | 22 | Moving sub | Drop items that belong in two different cabinets (say tools and medical), 2 of each, while the sub is moving. Debug on. | The `route:` line lists the nearer cabinet first, and the bot visits the cabinets in that order without going back to one. |
 | 23 | On twice | During a batch, type `propercleanup on` twice. | Each time the console says `batching is already on.`; the bot carries on with its batch and drops nothing. |
+| 24 | Timing | Type `propercleanup perf on`, play 3 minutes with bots on **Clean up items**, then type `propercleanup perf`. Then `propercleanup perf off`. | The report lists `GetPriority callback`, `MoveItem.Act callback` and `think hook` with their calls and times, and a `frames:` line whose worst frame stays well under 50 ms. Bots behave the same with timing on or off. |
 
 Report the results in the PR, or to the orchestrator, as `# pass/fail note`.
