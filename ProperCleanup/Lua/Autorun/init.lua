@@ -7,7 +7,7 @@
 
 ProperCleanup = {}
 ProperCleanup.Path = ...
-ProperCleanup.VERSION = "0.1.0"
+ProperCleanup.VERSION = "0.1.1"
 
 function ProperCleanup.log(message)
     print("[ProperCleanup] " .. tostring(message))
@@ -64,7 +64,9 @@ end
 -- Returns a number only to replace the vanilla priority; otherwise it returns nothing, because any
 -- returned value (even nil) would replace the result. An error leaves the vanilla priority.
 local function priority_callback(instance, ptable)
+    local started = PC.perf_begin()
     local ok, result = pcall(PC.on_priority, instance, ptable)
+    PC.perf_end("GetPriority callback", started, true)
     if not ok then
         PC.log_error("GetPriority", result)
         return
@@ -74,7 +76,9 @@ end
 
 -- Never returns a value. An error leaves the vanilla step.
 local function move_act_callback(instance, ptable)
+    local started = PC.perf_begin()
     local ok, err = pcall(PC.on_move_act, instance, ptable)
+    PC.perf_end("MoveItem.Act callback", started, true)
     if not ok then PC.log_error("MoveItem.Act", err) end
 end
 
@@ -82,7 +86,10 @@ patch("GetPriority", CLEANUP_ITEM, "GetPriority", nil, priority_callback, Hook.H
 patch("MoveItemAct", MOVE_ITEM, "Act", { "System.Single" }, move_act_callback, Hook.HookMethodType.Before)
 
 Hook.Add("think", "ProperCleanup.think", function()
+    PC.perf_frame()
+    local started = PC.perf_begin()
     local ok, err = pcall(PC.think)
+    PC.perf_end("think hook", started, true)
     if not ok then PC.log_error("think", err) end
 end)
 

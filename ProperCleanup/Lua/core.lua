@@ -63,6 +63,59 @@ function PC.reset_state()
     PC.last_think = nil
 end
 
+-- Timing, for finding frame hitches. Off unless "propercleanup perf on": then each callback and a few
+-- inner steps are timed with os.clock (wall time under MoonSharp; coarse per call, sound in total), and
+-- the time spent in this mod between two think ticks is summed as one frame.
+PC.perf = { on = false }
+PC.PERF_FRAME_MS = { 16, 50, 100 } -- frames whose mod time reached these are counted
+
+function PC.perf_reset()
+    local perf = PC.perf
+    perf.sections = {} -- name -> { calls, total, max } in seconds
+    perf.since = os.clock()
+    perf.stopped = nil -- set by "perf off", so the report keeps the measured span
+    perf.frame, perf.frames, perf.max_frame = 0, 0, 0
+    perf.over = {}
+    for i = 1, #PC.PERF_FRAME_MS do perf.over[i] = 0 end
+end
+PC.perf_reset()
+
+-- Returns the start time while timing is on, else nil (and perf_end then does nothing).
+function PC.perf_begin()
+    if PC.perf.on then return os.clock() end
+end
+
+-- Ends a timed step. A callback's own time also counts toward the frame.
+function PC.perf_end(name, started, is_callback)
+    if started == nil then return end
+    local perf = PC.perf
+    local elapsed = os.clock() - started
+    local section = perf.sections[name]
+    if section == nil then
+        section = { calls = 0, total = 0, max = 0 }
+        perf.sections[name] = section
+    end
+    section.calls = section.calls + 1
+    section.total = section.total + elapsed
+    if elapsed > section.max then section.max = elapsed end
+    if is_callback then perf.frame = perf.frame + elapsed end
+end
+
+-- Closes a frame (called at the start of each think tick).
+function PC.perf_frame()
+    local perf = PC.perf
+    if not perf.on then return end
+    local ms = perf.frame * 1000
+    perf.frame = 0
+    perf.frames = perf.frames + 1
+    if ms > perf.max_frame then perf.max_frame = ms end
+    for i, limit in ipairs(PC.PERF_FRAME_MS) do
+        if ms >= limit then perf.over[i] = perf.over[i] + 1 end
+    end
+end
+
+local perf_begin, perf_end = PC.perf_begin, PC.perf_end
+
 -- Helpers -----------------------------------------------------------------------------------------
 
 -- Logs an error once per distinct message, never once per tick.
@@ -163,7 +216,7 @@ end
 -- cleanup objective (HumanAIController.StoreItem) is sorted while the loop may still be current; it is
 -- filtered out by the "seen loose" rule in the callbacks. Never pass nil to IsOrder: IsOrder(null) is
 -- true whenever there is no forced order.
-local function is_batching_bot(character, manager)
+local function is_order_bot(character, manager)
     if character == nil or manager == nil then return false end
     if character.IsBot ~= true or character.IsHuman ~= true or character.IsDead == true then return false end
     local loop = manager.CurrentObjective
@@ -171,10 +224,20 @@ local function is_batching_bot(character, manager)
     return manager.IsOrder(loop) == true
 end
 
+local function is_batching_bot(character, manager)
+    local started = perf_begin()
+    local result = is_order_bot(character, manager)
+    perf_end("  order check", started)
+    return result
+end
+
 -- CharacterInventory.IsAnySlotAvailable checks pocket (Any) slots only, and is true for an item already
 -- in one. An unreadable answer counts as fitting, so a failed read never ends a batch early.
 local function has_pocket_room(character, item)
-    return try("IsAnySlotAvailable", function() return character.Inventory.IsAnySlotAvailable(item) end) ~= false
+    local started = perf_begin()
+    local result = try("IsAnySlotAvailable", function() return character.Inventory.IsAnySlotAvailable(item) end) ~= false
+    perf_end("  pocket check", started)
+    return result
 end
 
 local function is_same_hull(a, b)
@@ -208,12 +271,15 @@ end
 -- candidate). An unreadable inventory counts as holding one.
 local function has_own_of_kind(bot, kind)
     if kind == nil then return true end
-    return try("Inventory.AllItems", function()
+    local started = perf_begin()
+    local result = try("Inventory.AllItems", function()
         for held in bot.character.Inventory.AllItems do
             if not is_batch_candidate(bot, held.ID) and kind_of(held) == kind then return true end
         end
         return false
     end) ~= false
+    perf_end("  own-kind inventory scan", started)
+    return result
 end
 
 -- Before the pick-up: one scan per kind per OWN_KIND_SECONDS. Once an item's pick-up is pocket-bound
@@ -660,7 +726,29 @@ function PC.status_lines()
     return lines
 end
 
-PC.USAGE = "propercleanup [on | off | debug on | debug off]"
+PC.USAGE = "propercleanup [on | off | debug on | debug off | perf | perf on | perf off]"
+
+-- The timing report: per step its calls, calls per second, total and average time and the longest
+-- call; then the mod's time per frame.
+function PC.perf_lines()
+    local perf = PC.perf
+    local seconds = (perf.on and os.clock() or perf.stopped or os.clock()) - perf.since
+    local lines = { string.format("timing %s for %.0f s, %d bot(s) batching", perf.on and "on" or "off", seconds,
+        count_of(PC.bots)) }
+    for _, name in ipairs(sorted_keys(perf.sections)) do
+        local section = perf.sections[name]
+        lines[#lines + 1] = string.format("%s: %d calls (%.0f/s), total %.0f ms, avg %.3f ms, max %.1f ms", name,
+            section.calls, seconds > 0 and section.calls / seconds or 0, section.total * 1000,
+            section.calls > 0 and section.total * 1000 / section.calls or 0, section.max * 1000)
+    end
+    local over = {}
+    for i, limit in ipairs(PC.PERF_FRAME_MS) do over[#over + 1] = perf.over[i] .. " at " .. limit .. " ms or more" end
+    lines[#lines + 1] = string.format("frames: %d, worst %.1f ms of mod time, %s", perf.frames, perf.max_frame,
+        table.concat(over, ", "))
+    lines[#lines + 1] = "counts: priority " .. PC.count.priority .. ", applied " .. PC.count.applied .. ", move_act "
+        .. PC.count.move_act
+    return lines
+end
 
 function PC.command(args)
     args = args or {}
@@ -680,6 +768,12 @@ function PC.command(args)
     elseif verb == "debug" and (value == "on" or value == "off") then
         PC.debug = value == "on"
         PC.log("debug " .. value .. ".")
+    elseif verb == "perf" and (value == "on" or value == "off") then
+        PC.perf.on = value == "on"
+        if PC.perf.on then PC.perf_reset() else PC.perf.stopped = os.clock() end
+        PC.log("timing " .. value .. "." .. (PC.perf.on and " Play, then type propercleanup perf." or ""))
+    elseif verb == "perf" and value == nil then
+        for _, line in ipairs(PC.perf_lines()) do PC.log(line) end
     elseif verb == nil then
         for _, line in ipairs(PC.status_lines()) do PC.log(line) end
     else
