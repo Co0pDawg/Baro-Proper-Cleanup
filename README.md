@@ -7,7 +7,9 @@ A Barotrauma mod that makes bots tidy up like a person would. In vanilla, a bot 
 - Barotrauma **1.15.34.1**.
 - **Lua For Barotrauma (LuaCs)**, Workshop id 2559634234, installed and enabled. Lua only; "Enable CSharp" can stay off.
 
-## How it behaves
+## How it works
+
+**Using it.** Proper Cleanup adds no items, recipes, orders or menus. Enable it with Lua For Barotrauma, then give a bot the vanilla **Clean up items** order from the command wheel, as you always have. The rest is automatic. The only controls are the console commands listed further down.
 
 The mod changes nothing until you give a bot the **Clean up items** order. Bots tidying on their own (no order) behave exactly as in vanilla.
 
@@ -30,6 +32,40 @@ Console commands (F3):
 - `propercleanup` shows the version, whether batching is on, the patch status, counters, and each batching bot's phase and how many items it carries.
 - `propercleanup off` / `propercleanup on` switches batching off or on for this session (it starts on), for example to time vanilla against the mod. `off` drops any gathered item whose cleanup task is already gone (the console says so) and leaves the rest to vanilla, which puts them away one at a time. Items already on a route may still go to the cabinet the route chose for them, because the game keeps that choice on its task. `on` starts fresh. Typing `on` when batching is already on (or `off` when it is off) changes nothing and says so.
 - `propercleanup debug on` / `propercleanup debug off` prints each pick-up, each switch between gathering and storing with its reason, and each route. Without it the mod only prints its load line, errors (once each) and items it dropped.
+
+## Changes compared with vanilla
+
+The mod changes how a bot on the **Clean up items** order carries and stores items. It changes no item, recipe, price or stat, and it adds nothing to the game's content.
+
+| What | Vanilla | Proper Cleanup | Why |
+|---|---|---|---|
+| Items per trip | One. The bot fetches an item, stores it, then fetches the next. | A batch: the bot gathers loose items into its pockets first, then stores them. | Fewer walks between the pile and the cabinets. |
+| Where a picked-up tool goes | Into the bot's hands, for any item that can be held, such as a tool. | Into a pocket slot, if one is free. | Hands hold one or two items; pockets hold a batch. |
+| Which item is next | The nearest one scores highest: highest in the bot's own room, falling to zero at 5,000 units away (height counts five times). | The same while the bot carries nothing. While it carries a batch, only items in its room, or within 600 units sideways and 150 up or down, are gathered; the rest wait. | Keeps the bot from wandering off with full pockets. |
+| When the bot stores what it carries | At once, after each pick-up. | When it carries 8 kinds of item, or 2 seconds after it last saw something worth gathering (full pockets end a batch this way). | Ends a batch when the pile is done or the pockets are full. |
+| Order of cabinets | No plan: each item goes to its cabinet as it is picked up. | One route per batch: items grouped by cabinet, nearest cabinet first, then the nearest to that one. | One visit per cabinet. |
+| Which cabinet an item goes to | Chosen by the game each time the bot turns to the item. | The game's first choice for the item is kept for the whole route, as long as the bot has access to that cabinet and the item fits. | Stops the bot doubling back when two cabinets suit an item equally. |
+| Storing a pocket stack | The whole stack in that pocket slot goes into the cabinet at once. | One item at a time. | So the bot's own items of the same kind, stacked in that slot, stay with the bot. |
+| A loose item of a kind the bot already carries | Tidied like any other item. | Left out of batches; the bot tidies it the vanilla way between batches. | Same reason: the bot's own supplies are never stored with a batch. |
+| Items too big for a pocket (crates, suits) | Carried in the hands, one at a time. | The same, between batches. | Unchanged on purpose. |
+| Order cancelled, fire or flooding | The bot drops the item it was carrying for cleanup. | The same. An item the mod gathered that still sits in a pocket with no cleanup task for 6 seconds is dropped too. | Nothing gathered stays in a bot's pockets for good. |
+| Round end | Nothing special: a bot keeps what it holds. | A bot inside a submarine that is not an outpost drops the batch it carries. | The items can be tidied next round. |
+| Bots tidying on their own (no order) | One item per trip. | Unchanged. | The mod acts only on the order. |
+| How many items a bot considers | Up to 100 cleanup targets, re-ranked about once a second. | Unchanged. | Not touched by the mod. |
+
+**Numbers the mod uses**
+
+| Setting | Value |
+|---|---|
+| Kinds of item that end a batch (a stack counts once) | 8 |
+| Wait with nothing left to gather before storing | 2 seconds |
+| "Nearby" when the item is not in the bot's own room | 600 units sideways, 150 units up or down |
+| Time a gathered item may sit in a pocket with no cleanup task before the mod drops it | 6 seconds of unpaused game time |
+| After `propercleanup off`: a gathered item whose task was not seen for this long is dropped | 1.5 seconds |
+
+These are fixed in the code; there is no settings file.
+
+*Source: the mod's values are read from `ProperCleanup/Lua/core.lua`. The vanilla column is read from the game's AI source for Barotrauma 1.15.34.1 (`AIObjectiveCleanupItem.cs`, `AIObjectiveCleanupItems.cs`, `AIObjectiveMoveItem.cs`, `AIObjectiveContainItem.cs`, `HumanAIController.cs` in FakeFishGames/Barotrauma). The game's AI is compiled code, so these cannot be read from the installed game's files, and they were not checked again against the 1.15.38.1 hotfix.*
 
 ## Limits
 
