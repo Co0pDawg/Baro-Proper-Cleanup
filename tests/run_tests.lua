@@ -2215,7 +2215,7 @@ end)
 -- luacheck: pop
 
 -- Advanced AI (KAIO) 3.7.0's Auto gives and takes back the order itself. A stand-in, written from how it
--- behaves, not from its code: Auto keeps the job while an item lies on the floor, else only while its
+-- behaves with its own batching off, not from its code: Auto keeps the job while an item lies on the floor, else only while its
 -- clean-up module's BatchActive() is true. Taking the order back makes the game drop every carried item
 -- that has a task (AIObjectiveCleanupItems.OnDeselected).
 local ADVANCED_AI_MODULE = "SBAI.Server.Modules.CleaningAdditions"
@@ -2300,6 +2300,26 @@ scenario("Advanced AI's Auto keeps the order for a single item, asked right afte
         eq("items the game dropped", #world.drops, 0)
         eq("items stored", #world.stored, 1)
         eq("claim gone once stored", module.BatchActive(), false)
+    end)
+end)
+
+scenario("the Advanced AI claim counts a batch item that was picked up without this mod's steering", function()
+    local module = { BatchActive = function() return false end }
+    with_advanced_ai(module, function()
+        load_mod()
+        SBAI = {}
+        local w = gather_world(3)
+        collect(w.bot, w.tasks[1]) -- installs the hook
+        take_out(w.items[1])
+        remove_task(w.bot, w.tasks[1])
+        advance(1.5) -- the think hook forgets it
+        sort(w.bot) -- the other two are seen loose
+        eq("no claim with nothing carried", module.BatchActive(), false)
+        pick_up(w.bot, w.items[2], false)
+        priority(w.bot, w.tasks[2])
+        eq("tracked", carrying(w.bot), 1)
+        eq("never steered", state(w.bot).steered[w.items[2].ID], nil)
+        eq("claimed", module.BatchActive(), true)
     end)
 end)
 

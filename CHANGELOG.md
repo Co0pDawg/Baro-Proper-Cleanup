@@ -2,7 +2,7 @@
 
 ## 0.1.2
 
-- Works with Advanced AI (KAIO) bots on Auto: Auto no longer ends a clean-up while a bot still carries a batch, which made the bot drop everything it had gathered as soon as the floor was clear. Checked offline against how Advanced AI 3.7.0 behaves; not yet run in game.
+- Works with Advanced AI (KAIO) bots on Auto: Auto no longer ends a clean-up just because the floor is clear while a bot still carries a batch, which made the bot drop everything it had gathered. More urgent work (a leak, a fire, a repair) can still end it, and the bot then drops the batch. Checked offline against how Advanced AI 3.7.0 behaves; not yet run in game.
 - If a version of Advanced AI lacks the function this relies on, the mod works as before and says so in one console line. `propercleanup` shows the result as `patch AdvancedAI`, once a bot has gone for its first item.
 - Without Advanced AI nothing changes.
 

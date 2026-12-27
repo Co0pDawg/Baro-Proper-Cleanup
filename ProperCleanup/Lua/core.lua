@@ -328,13 +328,15 @@ local function where_held(character, item)
 end
 
 -- Advanced AI (KAIO, 3.7.0) gives bots on Auto the order and takes it back once nothing lies on the floor,
--- unless its clean-up module's BatchActive() says a batch is still carried. It counts only its own batches,
--- so it would end the order with this mod's batch in the pockets, and the game then drops every item
--- (AIObjectiveCleanupItems.OnDeselected). This makes BatchActive() count this mod's batches too. Runs when
--- a pick-up is first steered, not at load: Advanced AI may load after this mod, and by now its module is
--- loaded, so require (shared by all mods, cached by name) returns that same table. A Lua reload starts a
--- new Lua state, so the function is never wrapped twice. If it is missing or renamed, nothing changes and
--- one line is logged.
+-- unless its clean-up module's BatchActive() says a batch is still carried. That counts its own batches, and
+-- for a few seconds any held item a cleanup step acted on, but not a batch this mod holds back or walks far
+-- with. So it would end the order with this mod's batch in the pockets, and the game then drops every item
+-- (AIObjectiveCleanupItems.OnDeselected). This makes BatchActive() count this mod's batches too. More urgent
+-- work can still make Advanced AI end the order.
+-- Runs when a pick-up is first steered, not at load: Advanced AI may load after this mod, and by now its
+-- module is loaded, so require (shared by all mods, cached by name) returns that same table. A Lua reload
+-- starts a new Lua state, so the function is never wrapped twice. If it is missing or renamed, nothing
+-- changes and one line is logged.
 local ADVANCED_AI_MODULE = "SBAI.Server.Modules.CleaningAdditions"
 
 -- Whether any bot carries a batch item, or holds one picked up a moment ago and not tracked yet (track
