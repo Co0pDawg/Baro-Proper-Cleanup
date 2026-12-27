@@ -2214,6 +2214,147 @@ scenario("the timing report gives the right numbers", function()
 end)
 -- luacheck: pop
 
+-- Advanced AI (KAIO) 3.7.0's Auto gives and takes back the order itself. A stand-in, written from how it
+-- behaves, not from its code: Auto keeps the job while an item lies on the floor, else only while its
+-- clean-up module's BatchActive() is true. Taking the order back makes the game drop every carried item
+-- that has a task (AIObjectiveCleanupItems.OnDeselected).
+local ADVANCED_AI_MODULE = "SBAI.Server.Modules.CleaningAdditions"
+
+local function with_advanced_ai(module, fn)
+    local real_require, required = require, {}
+    require = function(name)
+        required[#required + 1] = name
+        if name == ADVANCED_AI_MODULE and module ~= nil then return module end
+        error("module '" .. name .. "' not found")
+    end
+    local ok, err = pcall(fn, required)
+    require, SBAI = real_require, nil
+    if not ok then error(err, 0) end
+end
+
+local function auto_plan(bot, items, module)
+    if bot.manager.CurrentObjective ~= bot.loop then return end
+    for _, item in ipairs(items) do
+        local it = world.raw[item]
+        local stored = false
+        for _, other in ipairs(world.stored) do stored = stored or other == item end
+        if it.owner == nil and not stored then return end
+    end
+    if module.BatchActive() then return end
+    bot.manager.orders[bot.loop] = nil
+    bot.manager.CurrentObjective = { __type = "Barotrauma.AIObjectiveIdle" }
+    for _, task in ipairs(copy(bot.tasks)) do
+        if world.raw[task.item].owner == bot.c then task.item.Drop(bot.c) end
+    end
+    bot.tasks = {}
+end
+
+scenario("Advanced AI's Auto keeps the order until the whole batch is put away", function()
+    local module = { BatchActive = function() return false end }
+    with_advanced_ai(module, function()
+        load_mod()
+        SBAI = {} -- Advanced AI loads after this mod
+        local w = gather_world(4)
+        run_loop(w.bot, 15, 0.5, function() auto_plan(w.bot, w.items, module) end)
+        eq("items the game dropped", #world.drops, 0)
+        eq("items stored", #world.stored, 4)
+        think_for(2)
+        eq("no batch claimed once all is stored", module.BatchActive(), false)
+        check("then Auto takes the order back", w.bot.manager.CurrentObjective ~= w.bot.loop)
+    end)
+end)
+
+scenario("the Advanced AI hook keeps its own answer and ends with 'off'", function()
+    local own = false
+    local module = { BatchActive = function() return own end }
+    with_advanced_ai(module, function(required)
+        load_mod()
+        SBAI = {}
+        local w = gather_world(2)
+        collect(w.bot, w.tasks[1])
+        collect(w.bot, w.tasks[2])
+        eq("claimed while carrying", module.BatchActive(), true)
+        eq("hooked once", #required, 1)
+        eq("status says so", ProperCleanup.patches.AdvancedAI, "on")
+        eq("nothing logged but the load line", #world.printed, 1)
+        command("off")
+        eq("not claimed when switched off", module.BatchActive(), false)
+        own = true
+        eq("its own batch still counts", module.BatchActive(), true)
+    end)
+end)
+
+scenario("Advanced AI's Auto keeps the order for a single item, asked right after its pick-up", function()
+    local module = { BatchActive = function() return false end }
+    with_advanced_ai(module, function()
+        load_mod()
+        SBAI = {}
+        local w = gather_world(1)
+        sort(w.bot)
+        act(w.tasks[1])
+        eq("no claim while the item is still loose", module.BatchActive(), false)
+        pick_up(w.bot, w.items[1], pickup_equip(w.tasks[1]))
+        eq("not tracked yet", carrying(w.bot), 0)
+        eq("claimed at once", module.BatchActive(), true)
+        run_loop(w.bot, 8, 0.5, function() auto_plan(w.bot, w.items, module) end)
+        eq("items the game dropped", #world.drops, 0)
+        eq("items stored", #world.stored, 1)
+        eq("claim gone once stored", module.BatchActive(), false)
+    end)
+end)
+
+scenario("the Advanced AI claim ends at round end and when a player takes the bot", function()
+    for _, ending in ipairs({ "round end", "player control" }) do
+        local module = { BatchActive = function() return false end }
+        with_advanced_ai(module, function()
+            load_mod()
+            SBAI = {}
+            local w = gather_world(2)
+            collect(w.bot, w.tasks[1])
+            eq("claimed before " .. ending, module.BatchActive(), true)
+            if ending == "round end" then
+                world.hooks.roundEnd["ProperCleanup.roundEnd"]()
+            else
+                w.bot.raw.IsBot = false
+                think_for(1.5)
+            end
+            eq("not claimed after " .. ending, module.BatchActive(), false)
+        end)
+    end
+end)
+
+scenario("without Advanced AI nothing is hooked and nothing is logged", function()
+    with_advanced_ai(nil, function(required)
+        load_mod()
+        local w = gather_world(1)
+        collect(w.bot, w.tasks[1])
+        eq("require not called", #required, 0)
+        eq("batching", carrying(w.bot), 1)
+        eq("only the load line", #world.printed, 1)
+    end)
+end)
+
+scenario("Advanced AI without BatchActive: batching as before, and one line logged", function()
+    -- The function renamed or not a function, the module not a table, the module gone (require raises).
+    for _, module in ipairs({ { IsBatchActive = print }, { BatchActive = 1 }, true, "gone" }) do
+        local before = type(module) == "table" and module.BatchActive or nil
+        if module == "gone" then module = nil end
+        with_advanced_ai(module, function(required)
+            load_mod()
+            SBAI = {}
+            local w = gather_world(4)
+            run_loop(w.bot, 15, 0.5)
+            eq("items stored", #world.stored, 4)
+            eq("one batch", ProperCleanup.count.batches, 1)
+            eq("no errors", ProperCleanup.count.errors, 0)
+            eq("looked up once", #required, 1)
+            eq("one line", count_printed("BatchActive function was not found"), 1)
+            eq("no other line but the load line", #world.printed, 2)
+            if type(module) == "table" then eq("module left alone", module.BatchActive, before) end
+        end)
+    end
+end)
+
 -- Runner ------------------------------------------------------------------------------------------
 
 for _, s in ipairs(scenarios) do

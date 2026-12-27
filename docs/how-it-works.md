@@ -22,11 +22,13 @@ If the order is cancelled, or a fire or flooding pulls the bot away, the game ma
 
 **Round end.** When a round ends, a bot inside any submarine that is not an outpost (your own, but also a wreck or a beacon station) drops every gathered item it still carries, so the items are tidied later instead of staying in its pockets: no cleanup task for them exists in the next round. In an outpost or outside a submarine it keeps them.
 
+**With Advanced AI (KAIO).** That mod's Auto gives bots the **Clean up items** order and takes it back once nothing lies on the floor, which would make a bot drop the batch it still carries. While Advanced AI runs, this mod adds its own batches to that mod's check for a batch in progress (its `BatchActive` function, wrapped in memory; no file is changed), so Auto waits until the batch is put away. If a version of Advanced AI lacks that function, nothing is wrapped, batching works as before, and the console says so in one line. `propercleanup` shows the result as `patch AdvancedAI`, once a bot has gone for its first item.
+
 Console commands (F3):
 
 - `propercleanup` shows the version, whether batching is on, the patch status, counters, and each batching bot's phase and how many items it carries.
 - `propercleanup off` / `propercleanup on` switches batching off or on for this session (it starts on), for example to time vanilla against the mod. `off` drops any gathered item whose cleanup task is already gone (the console says so) and leaves the rest to vanilla, which puts them away one at a time. Items already on a route may still go to the cabinet the route chose for them, because the game keeps that choice on its task. `on` starts fresh. Typing `on` when batching is already on (or `off` when it is off) changes nothing and says so.
-- `propercleanup debug on` / `propercleanup debug off` prints each pick-up, each switch between gathering and storing with its reason, and each route. Without it the mod only prints its load line, errors (once each) and items it dropped.
+- `propercleanup debug on` / `propercleanup debug off` prints each pick-up, each switch between gathering and storing with its reason, and each route. Without it the mod only prints its load line, errors (once each), items it dropped and, if it applies, the Advanced AI line above.
 - `propercleanup perf on` / `propercleanup perf off` starts or stops timing of the mod's own work, and `propercleanup perf` prints it: for each step its calls, total and longest time, and the mod's time per frame (worst frame, and how many frames reached 16, 50 or 100 ms). Timing is off by default; while off it adds only a couple of function calls per callback. If the game hitches, switch it on, play a few minutes and read the `frames:` line: if it stays in single-digit milliseconds, the hitch is not this mod.
 
 ## Changes compared with vanilla

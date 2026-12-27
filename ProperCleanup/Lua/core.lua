@@ -2,7 +2,8 @@
 -- Lua/Autorun/init.lua with dofile; adds to the ProperCleanup table. On the objects the patches hand it,
 -- it writes the cleanup objective's Priority and PreferredContainer, the MoveItem objective's Equip and
 -- TakeWholeStack, its contain step's MoveWholeStack, and the patch's PreventExecution; it reads
--- everything else. It drops a gathered item itself in three cases:
+-- everything else of the game's. With Advanced AI (KAIO) running it also wraps that mod's BatchActive
+-- (hook_advanced_ai). It drops a gathered item itself in three cases:
 -- an orphan (its cleanup task gone for ORPHAN_SECONDS), batching switched off (its task not seen for
 -- RELEASE_SECONDS), and round end inside a non-outpost submarine. It keeps its own clock (fed by the think
 -- hook from ProperCleanup.raw_clock and ProperCleanup.is_paused), so the tests can drive it.
@@ -201,7 +202,7 @@ local function bot_state(character)
     local bot = PC.bots[id]
     if bot == nil then
         bot = { id = id, character = character, name = name_of(character), seen_loose = {}, own_kind = {},
-            steered = {} } -- steered: item ID -> true once its pick-up is pocket-bound (Equip off)
+            steered = {} } -- steered: item ID -> item once its pick-up is pocket-bound (Equip off)
         restart(bot)
         PC.bots[id] = bot
     end
@@ -324,6 +325,45 @@ local function where_held(character, item)
         end
         return "in a pocket"
     end) or "unknown"
+end
+
+-- Advanced AI (KAIO, 3.7.0) gives bots on Auto the order and takes it back once nothing lies on the floor,
+-- unless its clean-up module's BatchActive() says a batch is still carried. It counts only its own batches,
+-- so it would end the order with this mod's batch in the pockets, and the game then drops every item
+-- (AIObjectiveCleanupItems.OnDeselected). This makes BatchActive() count this mod's batches too. Runs when
+-- a pick-up is first steered, not at load: Advanced AI may load after this mod, and by now its module is
+-- loaded, so require (shared by all mods, cached by name) returns that same table. A Lua reload starts a
+-- new Lua state, so the function is never wrapped twice. If it is missing or renamed, nothing changes and
+-- one line is logged.
+local ADVANCED_AI_MODULE = "SBAI.Server.Modules.CleaningAdditions"
+
+-- Whether any bot carries a batch item, or holds one picked up a moment ago and not tracked yet (track
+-- runs at the bot's next cleanup step, and Advanced AI may ask in between).
+local function carries_batch()
+    if not PC.enabled then return false end
+    for _, bot in pairs(PC.bots) do
+        if next(bot.carried) ~= nil then return true end
+        for _, item in pairs(bot.steered) do
+            if try("IsOwnedBy", function() return item.IsOwnedBy(bot.character) end) == true then return true end
+        end
+    end
+    return false
+end
+
+local function hook_advanced_ai()
+    if PC.patches.AdvancedAI ~= nil or SBAI == nil then return end
+    local ok, module = pcall(require, ADVANCED_AI_MODULE)
+    if not ok or type(module) ~= "table" or type(module.BatchActive) ~= "function" then
+        PC.patches.AdvancedAI = "FAILED: BatchActive not found"
+        PC.log("Advanced AI is running, but its BatchActive function was not found (another version?): its Auto may "
+            .. "end a clean-up while a bot still carries a batch. Batching works as before.")
+        return
+    end
+    local own_batch_active = module.BatchActive
+    module.BatchActive = function(...)
+        return carries_batch() or own_batch_active(...)
+    end
+    PC.patches.AdvancedAI = "on"
 end
 
 -- Records a carried batch item; each sighting refreshes it.
@@ -624,7 +664,8 @@ function PC.on_move_act(instance, ptable)
     end
     -- From here the game's pick-up step is built with Equip off (cleared above, or off in vanilla for
     -- an item that is not held in the hands), so the item is pocket-bound and stays a batch item.
-    bot.steered[id] = true
+    bot.steered[id] = item
+    hook_advanced_ai()
     if not owned then return end
     track(bot, item, time)
     if bot.phase == "gather" then

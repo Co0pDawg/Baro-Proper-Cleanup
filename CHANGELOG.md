@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Works with Advanced AI (KAIO) bots on Auto: Auto no longer ends a clean-up while a bot still carries a batch, which made the bot drop everything it had gathered as soon as the floor was clear. Checked offline against how Advanced AI 3.7.0 behaves; not yet run in game.
+- If a version of Advanced AI lacks the function this relies on, the mod works as before and says so in one console line. `propercleanup` shows the result as `patch AdvancedAI`, once a bot has gone for its first item.
+- Without Advanced AI nothing changes.
+
 ## 0.1.1
 
 - New console command `propercleanup perf on` / `perf off` / `perf`: times the mod's own work (each patch callback, the per-frame hook, and the costlier steps inside them) and reports calls, total and longest time, and the mod's time per frame. It is off by default; while off it adds only a couple of function calls per callback. Use it when the game hitches to see whether this mod is involved.

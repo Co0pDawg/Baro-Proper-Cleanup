@@ -25,7 +25,7 @@ Open the console with F3.
 [list]
 [*][b]propercleanup[/b] shows the version, whether batching is on, the patch status, counters, and each batching bot's phase and how many items it carries.
 [*][b]propercleanup off[/b] / [b]propercleanup on[/b] switches batching off or on for this session. It starts on. Use it to time vanilla against the mod. [b]off[/b] drops any gathered item whose cleanup task is already gone and leaves the rest to vanilla. Typing [b]on[/b] when batching is already on (or [b]off[/b] when it is off) changes nothing.
-[*][b]propercleanup debug on[/b] / [b]propercleanup debug off[/b] prints each pick-up, each switch between gathering and storing with its reason, and each route. Without it the mod only prints its load line, errors (once each) and items it dropped.
+[*][b]propercleanup debug on[/b] / [b]propercleanup debug off[/b] prints each pick-up, each switch between gathering and storing with its reason, and each route. Without it the mod only prints its load line, errors (once each), items it dropped and, if it applies, one line about Advanced AI.
 [*][b]propercleanup perf on[/b] / [b]propercleanup perf off[/b] / [b]propercleanup perf[/b] times the mod's own work and prints it. If the game hitches, switch it on, play a few minutes and read the frames line. Off by default.
 [/list]
 
@@ -53,6 +53,7 @@ Any position. The mod has no XML content.
 [h2]Compatibility[/h2]
 [list]
 [*]No vanilla items are overridden.
+[*]Advanced AI (KAIO): its Auto no longer ends a clean-up while a bot still carries a batch. Written for its version 3.7.0. If another version lacks the function this uses, the console says so in one line and batching works as before.
 [*]Another mod that changes the Clean up items order or the bot cleanup AI may conflict with this one.
 [/list]
 
