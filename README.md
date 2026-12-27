@@ -55,3 +55,5 @@ The code layout, the test and lint commands and the standards are in [docs/devel
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+<sub>🤖 Generated with [Claude Code](https://claude.com/claude-code), built with [Orc-istration](https://github.com/Co0pDawg/Orc-istration) 🧌 in [Orca ADE](https://github.com/stablyai/orca) 🐋</sub>
