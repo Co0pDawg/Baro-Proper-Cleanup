@@ -416,6 +416,24 @@ local function settle_pickups(bot, time)
     end
 end
 
+-- Every frame, for a bot with records. When something more urgent interrupts the order (combat, finding
+-- safety), the game drops what has a task, and the bot may then take one of those items, or the one it was
+-- walking to, for itself: a weapon, a diving mask. So walks are forgotten, and items as soon as they leave
+-- the bot, not at the next sweep. A stack member that is still carried stays on record, to be dropped.
+local function follow_order(bot, time)
+    if next(bot.pickups) == nil and next(bot.picked) == nil and next(bot.carried) == nil then return end
+    if is_order_bot(bot.character, bot.manager) then
+        settle_pickups(bot, time)
+        return
+    end
+    bot.pickups = {}
+    for _, entries in ipairs({ bot.carried, bot.picked }) do
+        for _, id in ipairs(sorted_keys(entries)) do
+            if not is_owned(bot, entries[id].item) then entries[id] = nil end
+        end
+    end
+end
+
 -- A sighting of an item's cleanup task keeps its records.
 local function refresh(bot, id, time)
     if bot.pickups[id] ~= nil then bot.pickups[id].seen = time end
@@ -635,6 +653,7 @@ function PC.on_priority(instance)
     PC.count.applied = PC.count.applied + 1
     local time = now()
     local bot = bot_state(character)
+    bot.manager = instance.objectiveManager
     bot.last_priority = time
     local vanilla = instance.Priority
     local id = item.ID
@@ -713,7 +732,15 @@ function PC.on_move_act(instance, ptable)
     local bot = bot_state(character)
     local id = item.ID
     local owned = item.IsOwnedBy(character) == true
-    if owned then put_one_item(instance) end -- batched or not: the bot's own items may share its slot
+    bot.manager = instance.objectiveManager
+    if owned then
+        put_one_item(instance) -- batched or not: the bot's own items may share its slot
+    elseif has_pocket_room(character, item) then
+        -- Before the check below: the first step of an order often runs before any sort, and the game builds
+        -- the pick-up in it. Not a suit or crate: those go to the hands, and vanilla drops them itself.
+        note_pickup(bot, item, time)
+        hook_advanced_ai()
+    end
     -- Only while the priority callback runs for this bot: without it nothing would ever end the
     -- gather phase, and a held step would leave the bot standing still.
     if bot.last_priority == nil or time - bot.last_priority > PC.PRIORITY_RECENT_SECONDS then return end
@@ -721,9 +748,6 @@ function PC.on_move_act(instance, ptable)
     if owned and not is_batch_candidate(bot, id) then return end -- never seen loose, or own kind: vanilla
     if bot.carried[id] == nil and is_own_kind(bot, item, time) then
         bot.seen_loose[id] = nil
-        -- Not a suit or crate: those go to the hands, and vanilla drops them itself.
-        if not owned and has_pocket_room(character, item) then note_pickup(bot, item, time) end
-        hook_advanced_ai()
         return -- the bot holds its own items of this kind: vanilla, Equip untouched
     end
     if not owned then bot.seen_loose[id] = time end
@@ -745,10 +769,7 @@ function PC.on_move_act(instance, ptable)
     -- an item that is not held in the hands), so the item is pocket-bound and stays a batch item.
     bot.steered[id] = item
     hook_advanced_ai()
-    if not owned then
-        note_pickup(bot, item, time)
-        return
-    end
+    if not owned then return end
     track(bot, item, time)
     if bot.phase == "gather" then
         -- Skips the put-away step while gathering: the item waits in its pocket until the store phase.
@@ -771,12 +792,16 @@ local function character_state(character)
     return "active"
 end
 
--- The think hook: advances the mod clock every frame; about once a second (mod clock) it runs the
+-- The think hook: advances the mod clock and follows each bot's order every frame; about once a second (mod clock) it runs the
 -- orphan check, which also runs when the bot's cleanup stopped.
 function PC.think()
     PC.advance_clock()
     if not PC.enabled or next(PC.bots) == nil then return end
     local time = now()
+    for _, id in ipairs(sorted_keys(PC.bots)) do
+        local bot = PC.bots[id]
+        try("follow_order", function() follow_order(bot, time) end)
+    end
     if PC.last_think ~= nil and time - PC.last_think < PC.THINK_INTERVAL then return end
     PC.last_think = time
     for _, id in ipairs(sorted_keys(PC.bots)) do

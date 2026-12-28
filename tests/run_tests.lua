@@ -200,6 +200,7 @@ local function new_item(name, opts)
     end
     proxy = setmetatable({}, {
         __index = function(_, key)
+            if key == "Container" and it.container_broken then error("Container unreadable") end
             if key == "CurrentHull" then return it.hull and { ID = it.hull.ID } or nil end
             if key == "WorldPosition" then return world_position(it.x, it.y) end
             if key == "Prefab" then
@@ -1999,6 +2000,107 @@ scenario("a task-less stack member: down, off, round end, loaded, taken away or 
         eq(case .. ": drops", #world.drops, want)
         for _, item in ipairs(w.own) do check(case .. ": own stays", world.raw[item].owner == w.bot.c) end
     end
+end)
+
+-- The order stops being current (combat, finding safety): the game drops every carried item that has a task
+-- (AIObjectiveCleanupItems.OnDeselected). resume() makes it current again.
+local function interrupt(bot)
+    bot.manager.CurrentObjective = { __type = "Barotrauma.AIObjectiveCombat" }
+    for _, task in ipairs(bot.tasks) do
+        if world.raw[task.item].owner == bot.c then task.item.Drop(bot.c) end
+    end
+end
+
+local function resume(bot) bot.manager.CurrentObjective = bot.loop end
+
+scenario("a weapon or mask the bot takes for itself after an interruption is not dropped", function()
+    for _, own in ipairs({ 0, 1 }) do
+        for _, delay in ipairs({ 0.3, 3 }) do
+            load_mod()
+            local label = "walking to it, own " .. own .. ", " .. delay .. " s"
+            local w = own_and_loose("revolver", own, 1, true)
+            sort(w.bot)
+            act(w.loose[1])
+            interrupt(w.bot)
+            advance(delay)
+            pick_up(w.bot, w.loose_items[1], true)
+            advance(15)
+            eq(label, #world.drops, 0)
+        end
+        load_mod()
+        local w = own_and_loose("revolver", own, 1, true)
+        sort(w.bot)
+        act(w.loose[1])
+        pick_up(w.bot, w.loose_items[1], pickup_equip(w.loose[1]))
+        advance(1.2)
+        sort(w.bot)
+        interrupt(w.bot)
+        eq("carrying it, own " .. own .. ": the game drops it", #world.drops, 1)
+        advance(0.3)
+        pick_up(w.bot, w.loose_items[1], true)
+        advance(15)
+        eq("carrying it, own " .. own .. ": kept once taken back", #world.drops, 1)
+    end
+end)
+
+scenario("a stack is noted when the first step of an order runs before any sort, or long after one", function()
+    for _, case in ipairs({ "new order", "after an interruption" }) do
+        for _, own in ipairs({ 2, 0 }) do
+            load_mod()
+            local w = own_and_loose("shotgunshell", own, 4, false)
+            world.raw[w.loose_items[1]].dropped_stack = w.loose_items
+            remove_task(w.bot, w.loose[4])
+            if case ~= "new order" then
+                sort(w.bot)
+                interrupt(w.bot)
+                advance(8)
+                resume(w.bot)
+            end
+            act(w.loose[1])
+            advance(0.1)
+            pick_up(w.bot, w.loose_items[1], pickup_equip(w.loose[1]))
+            run_loop(w.bot, 20, 0.5)
+            check(case .. ", own " .. own .. ": the one with no task is not kept", world.raw[w.loose_items[4]].owner == nil)
+            for i = 1, 3 do check(case .. ": loose " .. i .. " stored", is_stored(w.loose_items[i])) end
+            for _, item in ipairs(w.own) do check(case .. ": own stays", world.raw[item].owner == w.bot.c) end
+        end
+    end
+end)
+
+scenario("a stack picked up just before an interruption leaves nothing in the pocket", function()
+    load_mod()
+    local w = own_and_loose("shotgunshell", 2, 4, false)
+    world.raw[w.loose_items[1]].dropped_stack = w.loose_items
+    remove_task(w.bot, w.loose[4])
+    sort(w.bot)
+    act(w.loose[1])
+    advance(0.2)
+    pick_up(w.bot, w.loose_items[1], false)
+    advance(0.1)
+    interrupt(w.bot)
+    advance(8)
+    for i = 1, 4 do check("loose " .. i .. " not kept", world.raw[w.loose_items[i]].owner == nil) end
+    for _, item in ipairs(w.own) do check("own stays", world.raw[item].owner == w.bot.c) end
+end)
+
+scenario("unreadable stack or container: nothing of the bot's is dropped, one line logged", function()
+    load_mod()
+    local w = own_and_loose("shotgunshell", 2, 2, false)
+    world.raw[w.loose_items[1]].dropped_stack = w.loose_items
+    world.raw[w.loose_items[1]].GetStackedItems = function() error("no stack") end
+    run_loop(w.bot, 15, 0.5)
+    check_only_loose_stored("stack", w)
+    eq("stack: one line", count_printed("error (logged once) in GetStackedItems"), 1)
+    load_mod()
+    w = own_and_loose("shotgunshell", 2, 1, false)
+    world.raw[w.loose_items[1]].container_broken = true
+    sort(w.bot)
+    act(w.loose[1])
+    pick_up(w.bot, w.loose_items[1], false)
+    remove_task(w.bot, w.loose[1])
+    think_for(10)
+    eq("container: no drop", #world.drops, 0)
+    eq("container: one line", count_printed("error (logged once) in Container"), 1)
 end)
 
 scenario("a loose item of an own kind whose task is given up is dropped, the bot's own are not", function()
