@@ -19,8 +19,12 @@
 --     stack first); crates and suits never fit a pocket. Inventory.AllItems is an IEnumerable (for-in).
 --   * The put-away step of a cleanup objective moves the whole stack (TakeWholeStack): an item stored
 --     from a pocket takes every item in its slot, i.e. every pocket item of its kind, with it.
---   * Items the game cannot put in the hands (ammunition; handcuffs) go to a pocket in vanilla too, and so
---     does every item of a dropped stack but the first, so they stack onto the bot's own.
+--   * A picked-up item always goes to a pocket slot first, stacking onto the bot's own of its kind; one that
+--     can be held is then in the hands as well, still in that slot (AIController.TakeItem, CharacterInventory.
+--     TryPutItem). Ammunition and handcuffs stay in the pocket only. The rest of a dropped stack, or of a
+--     crate slot, comes along into the pocket (AIObjectiveGetItem.Act).
+--   * The game makes cleanup tasks for about 100 items at most (AIObjectiveLoop.FindTargets), so a stack member can
+--     have none; once a bot carries it, it never gets one.
 --   * AIObjectiveCleanupItem.Act picks the container again after a Reset: PreferredContainer when set
 --     (reachable, item fits), else the search from where the bot stands (reset_task models it).
 --   * Character.Stun is 1 while ragdolled, else CharacterHealth.Stun; AICharacter.Update skips the AI
@@ -186,6 +190,7 @@ local function new_item(name, opts)
     local it = { ID = new_id(), Name = name, hull = opts.hull, x = pos.X, y = pos.Y, big = opts.big == true,
         owner = nil, Removed = false, kind = opts.kind or name:lower() }
     local proxy
+    it.GetStackedItems = function() return enumerate(it.dropped_stack or { proxy }) end
     it.IsOwnedBy = function(character) return it.owner ~= nil and it.owner == character end
     -- Item.Drop takes the item out of whatever inventory holds it: a character's or a cabinet's.
     it.Drop = function(character)
@@ -507,6 +512,7 @@ local function pick_up(bot, item, equip)
     if equip == false then
         c.pockets[#c.pockets + 1] = item
     else
+        it.in_pocket_too = pocket_fits(c, item)
         c.hands[#c.hands + 1] = item
     end
     it.owner = bot.c
@@ -532,19 +538,17 @@ end
 
 -- The put-away step stores the item, and with it the rest of its pocket slot when the contain step's
 -- MoveWholeStack is true at the put (the MoveItem's TakeWholeStack if no contain step was built yet):
--- every pocket item of its kind. An item in the hands goes alone. Items that leave end their own tasks.
+-- every pocket item of its kind, also for an item in the hands that kept its pocket slot. Items that leave end their own tasks.
 local function put_away(bot, task)
     local c, kind = bot.raw, world.raw[task.item].kind
     local whole = task.move_raw.TakeWholeStack
     if task.move_raw.ContainObjective ~= nil then whole = task.move_raw.ContainObjective.MoveWholeStack end
     local leaving = { task.item }
-    for _, held in ipairs(c.pockets) do
-        if whole and held == task.item then
-            leaving = {}
-            for _, other in ipairs(c.pockets) do
-                if world.raw[other].kind == kind then leaving[#leaving + 1] = other end
-            end
-            break
+    local in_pocket = world.raw[task.item].in_pocket_too
+    for _, held in ipairs(c.pockets) do in_pocket = in_pocket or held == task.item end
+    if whole and in_pocket then
+        for _, other in ipairs(c.pockets) do
+            if other ~= task.item and world.raw[other].kind == kind then leaving[#leaving + 1] = other end
         end
     end
     for _, item in ipairs(leaving) do
@@ -1827,10 +1831,11 @@ local function check_only_loose_stored(label, w)
     end
 end
 
-scenario("own ammunition stays when a loose round is put away", function()
-    for _, kind in ipairs({ "shotgunshell", "revolverround", "riflebullet", "handcuffs" }) do
+scenario("own supplies stay when a loose item of their kind is put away", function()
+    for _, case in ipairs({ { "shotgunshell", false }, { "bandage", true } }) do -- pocket only; held in the hands
         load_mod()
-        local w = own_and_loose(kind, 6, 1, false) -- never in the hands: stacks onto the bot's own
+        local kind = case[1]
+        local w = own_and_loose(kind, 6, 1, case[2])
         run_loop(w.bot, 10, 0.5)
         check_only_loose_stored(kind, w)
         eq(kind .. ": never tracked as a batch", ProperCleanup.count.batches, 0)
@@ -1863,16 +1868,177 @@ scenario("own ammunition stays next to a batch, and the batch is still gathered 
     check_only_loose_stored("shell", w)
 end)
 
+scenario("a stack member with no cleanup task is dropped to be tidied again, not kept", function()
+    for _, own in ipairs({ 2, 0 }) do
+        load_mod()
+        local label = "own " .. own
+        local w = own_and_loose("shotgunshell", own, 4, false)
+        world.raw[w.loose_items[1]].dropped_stack = w.loose_items
+        remove_task(w.bot, w.loose[4]) -- past the game's limit of about 100 tasks
+        run_loop(w.bot, 20, 0.5)
+        for i = 1, 3 do check(label .. ": loose " .. i .. " stored", is_stored(w.loose_items[i])) end
+        eq(label .. ": one drop", #world.drops, 1)
+        check(label .. ": the one with no task", world.drops[1] and world.drops[1].item == w.loose_items[4])
+        for _, item in ipairs(w.own) do check(label .. ": own stays", world.raw[item].owner == w.bot.c) end
+        new_task(w.bot, w.loose_items[4], { container = w.box, equip = false }) -- a target again
+        run_loop(w.bot, 10, 0.5)
+        check_only_loose_stored(label, w)
+    end
+end)
+
+scenario("a task-less stack member does not split the rest of its stack from the batch", function()
+    load_mod()
+    local w = own_and_loose("shotgunshell", 0, 4, false)
+    world.raw[w.loose_items[1]].dropped_stack = w.loose_items
+    remove_task(w.bot, w.loose[4])
+    sort(w.bot)
+    act(w.loose[1])
+    pick_up(w.bot, w.loose_items[1], false)
+    advance(1.1)
+    sort(w.bot)
+    eq("the three with a task are one batch", carrying(w.bot), 3)
+end)
+
+scenario("a sort between two think checks already knows what came along with the target", function()
+    load_mod()
+    local w = own_and_loose("shotgunshell", 0, 4, false)
+    world.raw[w.loose_items[1]].dropped_stack = w.loose_items
+    remove_task(w.bot, w.loose[4])
+    sort(w.bot)
+    advance(0.1) -- a think check
+    advance(0.6)
+    sort(w.bot)
+    act(w.loose[1])
+    advance(0.45) -- the next one
+    pick_up(w.bot, w.loose_items[1], false)
+    advance(0.6) -- the inventory scan is due again, the think check is not
+    sort(w.bot)
+    eq("one batch", carrying(w.bot), 3)
+end)
+
+scenario("a stack is still known after a long or interrupted walk to it", function()
+    for _, case in ipairs({ "long walk", "stun" }) do
+        load_mod()
+        local w = own_and_loose("shotgunshell", 2, 2, false)
+        world.raw[w.loose_items[1]].dropped_stack = w.loose_items
+        remove_task(w.bot, w.loose[2])
+        sort(w.bot)
+        act(w.loose[1])
+        if case == "stun" then
+            w.bot.raw.health_stun = 3
+            think_for(10)
+            w.bot.raw.health_stun = 0
+            think_for(1.5)
+        else
+            for _ = 1, 10 do
+                advance(1)
+                sort(w.bot)
+            end
+        end
+        pick_up(w.bot, w.loose_items[1], false)
+        run_loop(w.bot, 10, 0.5)
+        eq(case .. ": the one with no task is dropped", #world.drops, 1)
+    end
+end)
+
+scenario("a task-less stack member: down, off, round end, loaded, taken away or never picked up", function()
+    for _, case in ipairs({ "down", "off", "off, loaded", "round end", "loaded", "put elsewhere", "not picked up" }) do
+        load_mod()
+        local w = own_and_loose("shotgunshell", 2, 2, false)
+        local stray = w.loose_items[2]
+        world.raw[w.loose_items[1]].dropped_stack = w.loose_items
+        remove_task(w.bot, w.loose[2])
+        sort(w.bot)
+        act(w.loose[1])
+        if case == "not picked up" then
+            -- Another bot takes the target; this one later arms itself with the other round.
+            world.raw[w.loose_items[1]].dropped_stack = nil
+            pick_up(new_bot({ hull = w.hull }), w.loose_items[1], false)
+            remove_task(w.bot, w.loose[1])
+            think_for(8)
+            pick_up(w.bot, stray, false)
+            take_out(w.loose_items[1])
+            pick_up(w.bot, w.loose_items[1], false)
+        else
+            pick_up(w.bot, w.loose_items[1], false)
+        end
+        local want = 0
+        if case == "down" then
+            sort(w.bot)
+            w.bot.raw.health_stun = 3
+            think_for(10)
+            w.bot.raw.health_stun = 0
+            think_for(1.5) -- up again, before its next sort
+        elseif case == "off, loaded" then
+            advance(2)
+            sort(w.bot)
+            world.raw[stray].Container = { ID = new_id() }
+            command("off")
+        elseif case == "off" then
+            advance(2)
+            sort(w.bot)
+            command("off")
+            want = 1
+        elseif case == "round end" then
+            round_end()
+            want = 2
+        elseif case == "loaded" then
+            sort(w.bot)
+            world.raw[stray].Container = { ID = new_id() } -- in a weapon the bot holds
+            think_for(10)
+            check("loaded: not dropped", world.raw[stray].owner == w.bot.c)
+            want = 1 -- the target: its task is not sorted in think_for
+        elseif case == "put elsewhere" then
+            sort(w.bot)
+            take_out(stray)
+            take_out(w.loose_items[1])
+            think_for(10)
+        else
+            think_for(10)
+        end
+        eq(case .. ": drops", #world.drops, want)
+        for _, item in ipairs(w.own) do check(case .. ": own stays", world.raw[item].owner == w.bot.c) end
+    end
+end)
+
+scenario("a loose item of an own kind whose task is given up is dropped, the bot's own are not", function()
+    load_mod()
+    local w = own_and_loose("shotgunshell", 2, 1, false)
+    sort(w.bot)
+    act(w.loose[1])
+    pick_up(w.bot, w.loose_items[1], false)
+    advance(1)
+    sort(w.bot)
+    remove_task(w.bot, w.loose[1]) -- no cabinet has room
+    think_for(7)
+    eq("one drop", #world.drops, 1)
+    check("the loose one", world.drops[1] and world.drops[1].item == w.loose_items[1])
+end)
+
+scenario("a diving suit of a kind the bot wears is never taken off it", function()
+    load_mod()
+    local w = gather_world(0)
+    pick_up(w.bot, new_item("Suit", { hull = w.hull, big = true, kind = "suit" }), true)
+    local loose = new_task(w.bot, new_item("Suit", { hull = w.hull, big = true, kind = "suit" }), { container = w.box })
+    sort(w.bot)
+    act(loose)
+    pick_up(w.bot, loose.item, true)
+    sort(w.bot)
+    remove_task(w.bot, loose)
+    think_for(10)
+    eq("nothing dropped", #world.drops, 0)
+end)
+
 scenario("a loose round is batched once the bot has used up its own", function()
     load_mod()
     local w = own_and_loose("shotgunshell", 1, 1, false)
     local id = world.raw[w.loose_items[1]].ID
     sort(w.bot)
-    check("left out of batches at first", state(w.bot).unbatched[id] ~= nil)
+    eq("left out of batches at first", state(w.bot).seen_loose[id], nil)
     take_out(w.own[1]) -- fired
     advance(1.1)
     sort(w.bot)
-    eq("no longer left out", state(w.bot).unbatched[id], nil)
+    check("no longer left out", state(w.bot).seen_loose[id] ~= nil)
     check("held as a batch item", collect(w.bot, w.loose[1]) == true)
     eq("tracked", carrying(w.bot), 1)
 end)
@@ -2493,7 +2659,7 @@ scenario("the Advanced AI claim for an own-kind item ends when its cleanup task 
         remove_task(w.bot, task)
         think_for(7)
         eq("not claimed without a task", module.BatchActive(), false)
-        eq("nothing dropped by the mod", #world.drops, 0)
+        eq("dropped to be tidied again", #world.drops, 1)
     end)
 end)
 

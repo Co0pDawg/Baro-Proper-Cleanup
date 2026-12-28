@@ -1,8 +1,14 @@
 # Changelog
 
+## 0.1.4
+
+- Fixed: part of a stack could stay in a bot's pocket for good. The game gives bots cleanup tasks for only about 100 items at once, so with a lot of loose cargo some items of a stack have none. A bot that picked such an item up along with the rest now drops it after 6 seconds, and it is tidied again later. The same goes for a loose item of a kind the bot carries that no cabinet has room for.
+- Such an item no longer splits the rest of its stack out of the batch.
+- The game code this relies on was compared between 1.15.38.1 and 1.15.41.0: nothing that matters here changed. Checked offline, not yet run in game.
+
 ## 0.1.3
 
-- Fixed: a bot could put its own ammunition (shotgun shells, revolver rounds, rifle bullets and the like) into the cabinet along with a loose round it tidied, because both share a pocket slot and the game stores the whole slot. The same could happen with handcuffs, and with any small item dropped as a stack when the bot carried its own of that kind. Now a bot on the **Clean up items** order puts away only the loose items it picked up, one at a time, and its own stay in its pocket. Found by reading the code; checked offline, not yet run in game.
+- Fixed: a bot could put its own ammunition (shotgun shells, revolver rounds, rifle bullets and the like) into the cabinet along with a loose round it tidied, because both share a pocket slot and the game stores the whole slot. The same could happen with any small item of a kind the bot carried, such as bandages or handcuffs. Now a bot on the **Clean up items** order puts away only the loose items it picked up, one at a time, and its own stay in its pocket. Found by reading the code; checked offline, not yet run in game.
 - Advanced AI's Auto also waits while a bot puts away such a stack item by item.
 - Which items are gathered into a batch has not changed.
 
