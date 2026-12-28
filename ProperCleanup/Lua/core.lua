@@ -735,9 +735,10 @@ function PC.on_move_act(instance, ptable)
     bot.manager = instance.objectiveManager
     if owned then
         put_one_item(instance) -- batched or not: the bot's own items may share its slot
-    elseif has_pocket_room(character, item) then
+    elseif PC.patches.GetPriority == "on" and has_pocket_room(character, item) then
         -- Before the check below: the first step of an order often runs before any sort, and the game builds
         -- the pick-up in it. Not a suit or crate: those go to the hands, and vanilla drops them itself.
+        -- Without the GetPriority patch nothing would refresh the record, and a live task would look gone.
         note_pickup(bot, item, time)
         hook_advanced_ai()
     end
@@ -768,7 +769,6 @@ function PC.on_move_act(instance, ptable)
     -- From here the game's pick-up step is built with Equip off (cleared above, or off in vanilla for
     -- an item that is not held in the hands), so the item is pocket-bound and stays a batch item.
     bot.steered[id] = item
-    hook_advanced_ai()
     if not owned then return end
     track(bot, item, time)
     if bot.phase == "gather" then

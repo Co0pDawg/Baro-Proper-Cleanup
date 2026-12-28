@@ -1550,6 +1550,8 @@ scenario("MoveItem.Act holds nothing without a recent priority callback", functi
     check("broken priority patch: not held", collect(w.bot, w.tasks[1]) == false)
     eq("broken priority patch: Equip unchanged", w.tasks[1].move.Equip, true)
     eq("broken priority patch: nothing tracked", carrying(w.bot), 0)
+    advance(8) -- a long walk to the cabinet
+    eq("broken priority patch: nothing dropped", #world.drops, 0)
     load_mod()
     w = gather_world(2)
     priority(w.bot, w.tasks[1])

@@ -2,7 +2,7 @@
 
 ## 0.1.4
 
-- Fixed: part of a stack could stay in a bot's pocket for good. The game gives bots cleanup tasks for only about 100 items at once, so with a lot of loose cargo some items of a stack have none. A bot that picked such an item up along with the rest now drops it after 6 seconds, and it is tidied again later. A loose item of a kind the bot carries that no cabinet has room for is dropped too; the game leaves it alone until the order is given again.
+- Fixed: part of a stack could stay in a bot's pocket for good. The game gives bots cleanup tasks for only about 100 items at once, so with a lot of loose cargo some items of a stack have none. A bot that picked such an item up along with the rest now drops it after 6 seconds, and it is tidied again later. A loose item of a kind the bot carries that no cabinet has room for is dropped too; the game leaves it alone until the order is given again or resumes after an interruption.
 - Fixed: when combat or danger interrupted the order, and the bot then took one of the items it was tidying for itself (a weapon, a diving mask), the mod could drop it a few seconds later.
 - Such an item no longer splits the rest of its stack out of the batch.
 - The game code this relies on was compared between 1.15.38.1 and 1.15.41.0: nothing that matters here changed. Checked offline, not yet run in game.
