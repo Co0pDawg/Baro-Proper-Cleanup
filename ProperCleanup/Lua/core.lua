@@ -2,8 +2,9 @@
 -- Lua/Autorun/init.lua with dofile; adds to the ProperCleanup table. On the objects the patches hand it,
 -- it writes the cleanup objective's Priority and PreferredContainer, the MoveItem objective's Equip and
 -- TakeWholeStack, its contain step's MoveWholeStack, and the patch's PreventExecution; it reads
--- everything else. It drops a gathered item itself in three cases:
--- an orphan (its cleanup task gone for ORPHAN_SECONDS), batching switched off (its task not seen for
+-- everything else of the game's. With Advanced AI (KAIO) running it also wraps that mod's BatchActive
+-- (hook_advanced_ai). It drops a gathered item itself in three cases:
+-- an orphan (no cleanup task for ORPHAN_SECONDS), batching switched off (its task not seen for
 -- RELEASE_SECONDS), and round end inside a non-outpost submarine. It keeps its own clock (fed by the think
 -- hook from ProperCleanup.raw_clock and ProperCleanup.is_paused), so the tests can drive it.
 
@@ -201,7 +202,10 @@ local function bot_state(character)
     local bot = PC.bots[id]
     if bot == nil then
         bot = { id = id, character = character, name = name_of(character), seen_loose = {}, own_kind = {},
-            steered = {} } -- steered: item ID -> true once its pick-up is pocket-bound (Equip off)
+            -- steered: item ID -> item once its pick-up is pocket-bound (Equip off)
+            -- pickups: target item ID -> { item, seen, stack }: on its way to it (note_pickup)
+            -- picked: item ID -> { item, name, seen }: a picked-up target and its stack (settle_pickups)
+            steered = {}, pickups = {}, picked = {} }
         restart(bot)
         PC.bots[id] = bot
     end
@@ -264,17 +268,18 @@ local function kind_of(item)
 end
 
 -- The bot's own supplies of an item's kind. With Equip cleared the game stacks a picked-up item onto a
--- pocket slot that holds its kind (CharacterInventory.GetFreeAnySlot), and the put-away step stores the
--- whole slot (TakeWholeStack), so the bot's own items of that kind would go into the cabinet. So an item
--- is left to vanilla while the bot's inventory holds another item of its kind that is not a batch
+-- pocket slot that holds its kind (CharacterInventory.GetFreeAnySlot), next to the bot's own. put_one_item
+-- keeps those out of the cabinet; to not mix them in the first place, an item is not batched but left to
+-- vanilla while the bot's inventory holds another item of its kind that is not a batch
 -- candidate of this bot (an item picked up a moment ago is owned before it is tracked, and is still a
--- candidate). An unreadable inventory counts as holding one.
+-- candidate) and did not come along with a target. An unreadable inventory counts as holding one.
 local function has_own_of_kind(bot, kind)
     if kind == nil then return true end
     local started = perf_begin()
     local result = try("Inventory.AllItems", function()
         for held in bot.character.Inventory.AllItems do
-            if not is_batch_candidate(bot, held.ID) and kind_of(held) == kind then return true end
+            local id = held.ID
+            if not is_batch_candidate(bot, id) and bot.picked[id] == nil and kind_of(held) == kind then return true end
         end
         return false
     end) ~= false
@@ -297,14 +302,20 @@ local function is_own_kind(bot, item, time)
     return value
 end
 
--- At the put-away: an own item of the kind can still join a batch item's pocket slot after the check
--- above (picked up during the walk, or after the batch item), at any moment up to the put. The game
--- moves the whole slot only while the contain step's MoveWholeStack is true, read at the put
+-- At the put-away: the bot's own items can share the pocket slot of an item it tidies.
+--   * An item left to vanilla by the check above lands in a pocket slot too. The game puts every item it
+--     picks up in one first (AIController.TakeItem); an item it then takes in the hands keeps that slot, and
+--     the rest of a stack stays in the pocket (AIObjectiveGetItem.Act).
+--   * An own item can join a batch item's slot after that check, at any moment up to the put.
+-- The game moves the whole slot only while the contain step's MoveWholeStack is true, read at the put
 -- (AIObjectiveContainItem); it is copied from the MoveItem's TakeWholeStack when that step is built, and
 -- MoveItem.Act (so this patch) does not run again while the contain step exists (AIObjective.TryComplete
--- runs a sub-objective instead). So every batch item is put away on its own: TakeWholeStack is cleared
--- before the contain step is built, whatever the inventory holds then. Each batch item has its own
--- cleanup task, so a gathered stack still ends up in the cabinet, one item after the other.
+-- runs a sub-objective instead). So every item a bot on the order puts away goes on its own, batched or
+-- not: TakeWholeStack is cleared before the contain step is built, whatever the inventory holds then. Not
+-- before the pick-up: there it makes the bot take a whole stack in one go. The items of a stack have their
+-- own cleanup tasks, so it still ends up in the cabinet, one item after the other; one without a task is
+-- dropped (note_pickup). MoveItem.Act does not run while a contain step exists, so clearing that step's flag
+-- is only a safeguard.
 local function put_one_item(instance)
     try("TakeWholeStack", function() instance.TakeWholeStack = false end)
     try("ContainObjective.MoveWholeStack", function()
@@ -324,6 +335,109 @@ local function where_held(character, item)
         end
         return "in a pocket"
     end) or "unknown"
+end
+
+-- Advanced AI (KAIO, 3.7.0) gives bots on Auto the order and takes it back once nothing lies on the floor,
+-- unless its clean-up module's BatchActive() says a batch is still carried. That counts its own batches, and
+-- for a few seconds any held item a cleanup step acted on, but not a batch this mod holds back or walks far
+-- with. So it would end the order with this mod's batch in the pockets, and the game then drops every item
+-- (AIObjectiveCleanupItems.OnDeselected). This makes BatchActive() count this mod's batches too. More urgent
+-- work can still make Advanced AI end the order.
+-- Runs when a pick-up is first steered, not at load: Advanced AI may load after this mod, and by now its
+-- module is loaded, so require (shared by all mods, cached by name) returns that same table. A Lua reload
+-- starts a new Lua state, so the function is never wrapped twice. If it is missing or renamed, nothing
+-- changes and one line is logged.
+local ADVANCED_AI_MODULE = "SBAI.Server.Modules.CleaningAdditions"
+
+local function is_owned(bot, item)
+    return try("IsOwnedBy", function() return item.IsOwnedBy(bot.character) end) == true
+end
+
+-- Whether any bot carries a batch item, or holds one picked up a moment ago and not tracked yet (track
+-- runs at the bot's next cleanup step, and Advanced AI may ask in between), or holds an item left to vanilla
+-- (is_own_kind) or one that came along with a target: a stack of those is put away one by one too.
+local function carries_batch()
+    if not PC.enabled then return false end
+    for _, bot in pairs(PC.bots) do
+        if next(bot.carried) ~= nil then return true end
+        for _, item in pairs(bot.steered) do
+            if is_owned(bot, item) then return true end
+        end
+        for _, entries in ipairs({ bot.pickups, bot.picked }) do
+            for _, entry in pairs(entries) do
+                if is_owned(bot, entry.item) then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function hook_advanced_ai()
+    if PC.patches.AdvancedAI ~= nil or SBAI == nil then return end
+    local ok, module = pcall(require, ADVANCED_AI_MODULE)
+    if not ok or type(module) ~= "table" or type(module.BatchActive) ~= "function" then
+        PC.patches.AdvancedAI = "FAILED: BatchActive not found"
+        PC.log("Advanced AI is running, but its BatchActive function was not found (another version?): its Auto may "
+            .. "end a clean-up while a bot still carries a batch. Batching works as before.")
+        return
+    end
+    local own_batch_active = module.BatchActive
+    module.BatchActive = function(...)
+        return carries_batch() or own_batch_active(...)
+    end
+    PC.patches.AdvancedAI = "on"
+end
+
+-- A pick-up takes the rest of the target's stack along: its dropped stack, or its slot in a crate
+-- (AIObjectiveGetItem.Act with TakeWholeStack). The game makes cleanup tasks for about 100 items at most
+-- (AIObjectiveLoop.FindTargets), so some of those may have none, and never get one once the bot carries them.
+-- So the stack is noted before the pick-up; what came along and has no task is dropped like an orphan, and
+-- becomes a target again. An item the bot holds of its own is never in the stack of a loose item.
+-- GetStackedItems includes the target itself.
+local function note_pickup(bot, item, time)
+    local stack = try("GetStackedItems", function()
+        local list = {}
+        for member in item.GetStackedItems() do list[#list + 1] = member end
+        return list
+    end)
+    bot.pickups[item.ID] = { item = item, seen = time, stack = stack or { item } }
+end
+
+-- Once the bot owns a target, records it and what came along.
+local function settle_pickups(bot, time)
+    for _, id in ipairs(sorted_keys(bot.pickups)) do
+        local pickup = bot.pickups[id]
+        if is_owned(bot, pickup.item) then
+            bot.pickups[id] = nil
+            for _, item in ipairs(pickup.stack) do
+                if is_owned(bot, item) then bot.picked[item.ID] = { item = item, name = name_of(item), seen = time } end
+            end
+        end
+    end
+end
+
+-- Every frame, for a bot with records. When something more urgent interrupts the order (combat, finding
+-- safety), the game drops what has a task, and the bot may then take one of those items, or the one it was
+-- walking to, for itself: a weapon, a diving mask. So walks are forgotten, and items as soon as they leave
+-- the bot, not at the next sweep. A stack member that is still carried stays on record, to be dropped.
+local function follow_order(bot, time)
+    if next(bot.pickups) == nil and next(bot.picked) == nil and next(bot.carried) == nil then return end
+    if is_order_bot(bot.character, bot.manager) then
+        settle_pickups(bot, time)
+        return
+    end
+    bot.pickups = {}
+    for _, entries in ipairs({ bot.carried, bot.picked }) do
+        for _, id in ipairs(sorted_keys(entries)) do
+            if not is_owned(bot, entries[id].item) then entries[id] = nil end
+        end
+    end
+end
+
+-- A sighting of an item's cleanup task keeps its records.
+local function refresh(bot, id, time)
+    if bot.pickups[id] ~= nil then bot.pickups[id].seen = time end
+    if bot.picked[id] ~= nil then bot.picked[id].seen = time end
 end
 
 -- Records a carried batch item; each sighting refreshes it.
@@ -440,7 +554,7 @@ local function check_gather_end(bot, time)
     end
 end
 
--- Drops a carried batch item (never a removed one) and says why.
+-- Drops a gathered item (never a removed one) and says why.
 local function drop(bot, entry, reason)
     local dropped = try("Drop", function()
         if entry.item.Removed == true then return false end
@@ -453,19 +567,21 @@ local function drop(bot, entry, reason)
     end
 end
 
-local function is_owned(bot, entry)
-    return try("IsOwnedBy", function() return entry.item.IsOwnedBy(bot.character) end) == true
+-- A picked item the bot has since put in something it holds (loaded in a weapon, say) is its own now.
+local function is_in_use(entry)
+    return try("Container", function() return entry.item.Container ~= nil end) ~= false
 end
 
--- Forgets carried items the bot no longer owns, drops orphans (still owned, cleanup objective unseen
+-- Forgets gathered items the bot no longer owns, drops orphans (still owned, cleanup objective unseen
 -- for ORPHAN_SECONDS), forgets stale loose sightings, and ends the store phase once the batch is put
 -- away. Runs once per frame per bot.
 local function sweep(bot, time)
     if bot.last_sweep == time then return end
     bot.last_sweep = time
+    settle_pickups(bot, time)
     for _, id in ipairs(sorted_keys(bot.carried)) do
         local entry = bot.carried[id]
-        if not is_owned(bot, entry) then
+        if not is_owned(bot, entry.item) then
             bot.carried[id] = nil
         elseif time - entry.seen >= PC.ORPHAN_SECONDS then
             bot.carried[id] = nil
@@ -479,6 +595,19 @@ local function sweep(bot, time)
     for _, id in ipairs(stale) do bot.seen_loose[id] = nil end
     for _, id in ipairs(sorted_keys(bot.steered)) do
         if bot.seen_loose[id] == nil and bot.carried[id] == nil then bot.steered[id] = nil end
+    end
+    for _, id in ipairs(sorted_keys(bot.pickups)) do
+        -- Never picked up: its task is gone.
+        if time - bot.pickups[id].seen >= PC.ORPHAN_SECONDS then bot.pickups[id] = nil end
+    end
+    for _, id in ipairs(sorted_keys(bot.picked)) do
+        local entry = bot.picked[id]
+        if not is_owned(bot, entry.item) or is_in_use(entry) then
+            bot.picked[id] = nil
+        elseif time - entry.seen >= PC.ORPHAN_SECONDS then
+            bot.picked[id] = nil
+            drop(bot, entry, "it had no cleanup task for " .. PC.ORPHAN_SECONDS .. " seconds")
+        end
     end
     if next(bot.carried) == nil then
         if bot.phase == "store" then
@@ -494,6 +623,8 @@ end
 -- not run), its timers stand still: carried items count as seen, and the settle timer restarts.
 local function hold_timers(bot, time)
     for _, entry in pairs(bot.carried) do entry.seen = time end
+    for _, entry in pairs(bot.pickups) do entry.seen = time end
+    for _, entry in pairs(bot.picked) do entry.seen = time end
     if bot.phase == "gather" and next(bot.carried) ~= nil then bot.last_sighting = time end
     -- The bot's sort timer is frozen too, so its first MoveItem.Act after getting up runs before any
     -- sort: keep the "priority callback ran recently" window and the loose sightings fresh as well.
@@ -522,14 +653,17 @@ function PC.on_priority(instance)
     PC.count.applied = PC.count.applied + 1
     local time = now()
     local bot = bot_state(character)
+    bot.manager = instance.objectiveManager
     bot.last_priority = time
     local vanilla = instance.Priority
     local id = item.ID
+    settle_pickups(bot, time)
+    refresh(bot, id, time)
     local owned = item.IsOwnedBy(character) == true
     local entry, gatherable
     if owned then
         if not is_batch_candidate(bot, id) then
-            return nil -- never seen loose: own gear, carried before batching, or a top-level objective
+            return nil -- never seen loose (own gear, carried before batching, a top-level objective), or own kind
         end
         if bot.carried[id] == nil then
             if not has_pocket_room(character, item) then
@@ -596,13 +730,23 @@ function PC.on_move_act(instance, ptable)
     if item == nil or not is_batching_bot(character, instance.objectiveManager) then return end
     local time = now()
     local bot = bot_state(character)
+    local id = item.ID
+    local owned = item.IsOwnedBy(character) == true
+    bot.manager = instance.objectiveManager
+    if owned then
+        put_one_item(instance) -- batched or not: the bot's own items may share its slot
+    elseif PC.patches.GetPriority == "on" and has_pocket_room(character, item) then
+        -- Before the check below: the first step of an order often runs before any sort, and the game builds
+        -- the pick-up in it. Not a suit or crate: those go to the hands, and vanilla drops them itself.
+        -- Without the GetPriority patch nothing would refresh the record, and a live task would look gone.
+        note_pickup(bot, item, time)
+        hook_advanced_ai()
+    end
     -- Only while the priority callback runs for this bot: without it nothing would ever end the
     -- gather phase, and a held step would leave the bot standing still.
     if bot.last_priority == nil or time - bot.last_priority > PC.PRIORITY_RECENT_SECONDS then return end
     PC.count.move_act = PC.count.move_act + 1
-    local id = item.ID
-    local owned = item.IsOwnedBy(character) == true
-    if owned and not is_batch_candidate(bot, id) then return end -- never seen loose: vanilla
+    if owned and not is_batch_candidate(bot, id) then return end -- never seen loose, or own kind: vanilla
     if bot.carried[id] == nil and is_own_kind(bot, item, time) then
         bot.seen_loose[id] = nil
         return -- the bot holds its own items of this kind: vanilla, Equip untouched
@@ -624,15 +768,13 @@ function PC.on_move_act(instance, ptable)
     end
     -- From here the game's pick-up step is built with Equip off (cleared above, or off in vanilla for
     -- an item that is not held in the hands), so the item is pocket-bound and stays a batch item.
-    bot.steered[id] = true
+    bot.steered[id] = item
     if not owned then return end
     track(bot, item, time)
     if bot.phase == "gather" then
         -- Skips the put-away step while gathering: the item waits in its pocket until the store phase.
         ptable.PreventExecution = true
         PC.count.held = PC.count.held + 1
-    else
-        put_one_item(instance)
     end
 end
 
@@ -650,12 +792,16 @@ local function character_state(character)
     return "active"
 end
 
--- The think hook: advances the mod clock every frame; about once a second (mod clock) it runs the
+-- The think hook: advances the mod clock and follows each bot's order every frame; about once a second (mod clock) it runs the
 -- orphan check, which also runs when the bot's cleanup stopped.
 function PC.think()
     PC.advance_clock()
     if not PC.enabled or next(PC.bots) == nil then return end
     local time = now()
+    for _, id in ipairs(sorted_keys(PC.bots)) do
+        local bot = PC.bots[id]
+        try("follow_order", function() follow_order(bot, time) end)
+    end
     if PC.last_think ~= nil and time - PC.last_think < PC.THINK_INTERVAL then return end
     PC.last_think = time
     for _, id in ipairs(sorted_keys(PC.bots)) do
@@ -691,10 +837,14 @@ local function release(bot, round_end)
     if try("character", function() return character_state(bot.character) end) == "gone" then return end
     if round_end and not is_on_own_sub(bot.character) then return end
     local time = now()
-    for _, id in ipairs(sorted_keys(bot.carried)) do
-        local entry = bot.carried[id]
-        if (round_end or time - entry.seen > PC.RELEASE_SECONDS) and is_owned(bot, entry) then
-            drop(bot, entry, round_end and "the round ended" or "batching was switched off")
+    settle_pickups(bot, time)
+    for _, entries in ipairs({ bot.carried, bot.picked }) do
+        for _, id in ipairs(sorted_keys(entries)) do
+            local entry = entries[id]
+            if (round_end or time - entry.seen > PC.RELEASE_SECONDS) and is_owned(bot, entry.item)
+                and not (entries == bot.picked and is_in_use(entry)) then
+                drop(bot, entry, round_end and "the round ended" or "batching was switched off")
+            end
         end
     end
 end

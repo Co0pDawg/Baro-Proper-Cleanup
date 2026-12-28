@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.4
+
+- Fixed: part of a stack could stay in a bot's pocket for good. The game gives bots cleanup tasks for only about 100 items at once, so with a lot of loose cargo some items of a stack have none. A bot that picked such an item up along with the rest now drops it after 6 seconds, and it is tidied again later. A loose item of a kind the bot carries that no cabinet has room for is dropped too; the game leaves it alone until the order is given again or resumes after an interruption.
+- Fixed: when combat or danger interrupted the order, and the bot then took one of the items it was tidying for itself (a weapon, a diving mask), the mod could drop it a few seconds later.
+- Such an item no longer splits the rest of its stack out of the batch.
+- The game code this relies on was compared between 1.15.38.1 and 1.15.41.0: nothing that matters here changed. Checked offline, not yet run in game.
+
+## 0.1.3
+
+- Fixed: a bot could put its own ammunition (shotgun shells, revolver rounds, rifle bullets and the like) into the cabinet along with a loose round it tidied, because both share a pocket slot and the game stores the whole slot. The same could happen with any small item of a kind the bot carried, such as bandages or handcuffs. Now a bot on the **Clean up items** order puts away only the loose items it picked up, one at a time, and its own stay in its pocket. Found by reading the code; checked offline, not yet run in game.
+- Advanced AI's Auto also waits while a bot puts away such a stack item by item.
+- Which items are gathered into a batch has not changed.
+
+## 0.1.2
+
+- Works with Advanced AI (KAIO) bots on Auto: Auto no longer ends a clean-up just because the floor is clear while a bot still carries a batch, which made the bot drop everything it had gathered. More urgent work (a leak, a fire, a repair) can still end it, and the bot then drops the batch. Checked offline against how Advanced AI 3.7.0 behaves; not yet run in game.
+- If a version of Advanced AI lacks the function this relies on, the mod works as before and says so in one console line. `propercleanup` shows the result as `patch AdvancedAI`, once a bot has gone for its first item.
+- Without Advanced AI nothing changes.
+
 ## 0.1.1
 
 - New console command `propercleanup perf on` / `perf off` / `perf`: times the mod's own work (each patch callback, the per-frame hook, and the costlier steps inside them) and reports calls, total and longest time, and the mod's time per frame. It is off by default; while off it adds only a couple of function calls per callback. Use it when the game hitches to see whether this mod is involved.
