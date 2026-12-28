@@ -7,7 +7,7 @@
 
 ProperCleanup = {}
 ProperCleanup.Path = ...
-ProperCleanup.VERSION = "0.1.2"
+ProperCleanup.VERSION = "0.1.3"
 
 function ProperCleanup.log(message)
     print("[ProperCleanup] " .. tostring(message))

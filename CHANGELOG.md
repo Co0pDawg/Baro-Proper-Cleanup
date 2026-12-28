@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Fixed: a bot could put its own ammunition (shotgun shells, revolver rounds, rifle bullets and the like) into the cabinet along with a loose round it tidied, because both share a pocket slot and the game stores the whole slot. The same could happen with handcuffs, and with any small item dropped as a stack when the bot carried its own of that kind. Now a bot on the **Clean up items** order puts away only the loose items it picked up, one at a time, and its own stay in its pocket. Found by reading the code; checked offline, not yet run in game.
+- Advanced AI's Auto also waits while a bot puts away such a stack item by item.
+- Which items are gathered into a batch has not changed.
+
 ## 0.1.2
 
 - Works with Advanced AI (KAIO) bots on Auto: Auto no longer ends a clean-up just because the floor is clear while a bot still carries a batch, which made the bot drop everything it had gathered. More urgent work (a leak, a fire, a repair) can still end it, and the bot then drops the batch. Checked offline against how Advanced AI 3.7.0 behaves; not yet run in game.

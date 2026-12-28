@@ -35,7 +35,7 @@ Steps that name no line number name a UI element only.
 | "Preview Image", "Browse..." | `EnglishVanilla.xml:205-206` | `docs/workshop/previews/proper-cleanup.png` |
 | "Title" | `EnglishVanilla.xml:201` | Leave it: `Proper Cleanup` |
 | "Description" | `EnglishVanilla.xml:202` | Paste all of `docs/workshop/proper-cleanup.bbcode` |
-| "Mod version" | `EnglishVanilla.xml:283` | Check it reads the filelist's `modversion` (`0.1.2` now) |
+| "Mod version" | `EnglishVanilla.xml:283` | Check it reads the filelist's `modversion` (`0.1.3` now) |
 | "Change note" | `EnglishVanilla.xml:211` | The section of `CHANGELOG.md` for that version, without the `#`, `**` and backtick marks |
 | "Tags" | `EnglishVanilla.xml:203`, `9474-9475` | "Gameplay mechanics" and "QOL" |
 | "Visibility" | `EnglishVanilla.xml:259`, `263` | "Hidden" |

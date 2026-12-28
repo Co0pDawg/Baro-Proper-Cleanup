@@ -19,6 +19,8 @@
 --     stack first); crates and suits never fit a pocket. Inventory.AllItems is an IEnumerable (for-in).
 --   * The put-away step of a cleanup objective moves the whole stack (TakeWholeStack): an item stored
 --     from a pocket takes every item in its slot, i.e. every pocket item of its kind, with it.
+--   * Items the game cannot put in the hands (ammunition; handcuffs) go to a pocket in vanilla too, and so
+--     does every item of a dropped stack but the first, so they stack onto the bot's own.
 --   * AIObjectiveCleanupItem.Act picks the container again after a Reset: PreferredContainer when set
 --     (reachable, item fits), else the search from where the bot stands (reset_task models it).
 --   * Character.Stun is 1 while ragdolled, else CharacterHealth.Stun; AICharacter.Update skips the AI
@@ -508,6 +510,15 @@ local function pick_up(bot, item, equip)
         c.hands[#c.hands + 1] = item
     end
     it.owner = bot.c
+    -- The rest of a dropped stack comes along into the pockets, never the hands, and each keeps its own
+    -- cleanup task (AIObjectiveGetItem.Act with TakeWholeStack).
+    for _, other in ipairs(it.dropped_stack or {}) do
+        if world.raw[other].owner == nil and pocket_fits(c, other) then
+            c.pockets[#c.pockets + 1] = other
+            world.raw[other].owner = bot.c
+        end
+    end
+    it.dropped_stack = nil
 end
 
 -- Walks to the item and picks it up: the first Act builds the GetItem step (not held off), the next
@@ -1640,6 +1651,8 @@ scenario("own supplies are judged from the inventory at the time, not from an ea
     eq("no override", n, 0)
     eq("not tracked", carrying(w.bot), 0)
     check("its Act is not held", act(bandage) == false)
+    put_away(w.bot, bandage)
+    check("own bandage still in a pocket", world.raw[own].owner == w.bot.c)
 end)
 
 -- At the put-away: own items that joined a batch item's pocket slot after the pick-up decision.
@@ -1786,6 +1799,112 @@ scenario("an item put away a moment ago is never pulled back out of the cabinet"
         check(how .. ": still in the cabinet", is_stored(w.items[1]))
         eq(how .. ": only the carried one dropped", #world.drops, 1)
         check(how .. ": the carried one", world.drops[1] and world.drops[1].item == w.items[2])
+    end
+end)
+
+-- Left to vanilla (not batched) because the bot holds its own items of the kind: they can still land in the
+-- same pocket slot, so they are put away one item at a time too.
+
+-- A bot with `own` items of `kind` in a pocket and `loose` ones on the floor, each with a task.
+local function own_and_loose(kind, own, loose, equip)
+    local w = gather_world(0)
+    w.own, w.loose, w.loose_items = {}, {}, {}
+    for i = 1, own do
+        w.own[i] = new_item(kind, { hull = w.hull, kind = kind })
+        pick_up(w.bot, w.own[i], false)
+    end
+    for i = 1, loose do
+        w.loose_items[i] = new_item(kind, { hull = w.hull, pos = { X = 40, Y = 0 }, kind = kind })
+        w.loose[i] = new_task(w.bot, w.loose_items[i], { container = w.box, equip = equip })
+    end
+    return w
+end
+
+local function check_only_loose_stored(label, w)
+    for i, item in ipairs(w.loose_items) do check(label .. ": loose " .. i .. " in the cabinet", is_stored(item)) end
+    for i, item in ipairs(w.own) do
+        check(label .. ": own " .. i .. " still in a pocket", world.raw[item].owner == w.bot.c)
+    end
+end
+
+scenario("own ammunition stays when a loose round is put away", function()
+    for _, kind in ipairs({ "shotgunshell", "revolverround", "riflebullet", "handcuffs" }) do
+        load_mod()
+        local w = own_and_loose(kind, 6, 1, false) -- never in the hands: stacks onto the bot's own
+        run_loop(w.bot, 10, 0.5)
+        check_only_loose_stored(kind, w)
+        eq(kind .. ": never tracked as a batch", ProperCleanup.count.batches, 0)
+    end
+end)
+
+scenario("own items stay when a dropped stack of their kind is put away", function()
+    for _, case in ipairs({ { "bandage", true }, { "shotgunshell", false } }) do
+        load_mod()
+        local w = own_and_loose(case[1], 2, 4, case[2])
+        world.raw[w.loose_items[1]].dropped_stack = w.loose_items
+        run_loop(w.bot, 15, 0.5)
+        check_only_loose_stored(case[1], w)
+        eq(case[1] .. ": pockets hold only the bot's own", #w.bot.raw.pockets, 2)
+    end
+end)
+
+scenario("own ammunition stays next to a batch, and the batch is still gathered whole", function()
+    load_mod()
+    local w = own_and_loose("shotgunshell", 6, 1, false)
+    local others = {}
+    for i = 1, 3 do
+        others[i] = new_item("Part " .. i, { hull = w.hull, pos = { X = 10 * i, Y = 0 } })
+        new_task(w.bot, others[i], { container = w.box })
+    end
+    local most = 0
+    run_loop(w.bot, 20, 0.5, function() most = math.max(most, carrying(w.bot)) end)
+    eq("the three others were one batch", most, 3)
+    for i = 1, 3 do check("part " .. i .. " stored", is_stored(others[i])) end
+    check_only_loose_stored("shell", w)
+end)
+
+scenario("a loose round is batched once the bot has used up its own", function()
+    load_mod()
+    local w = own_and_loose("shotgunshell", 1, 1, false)
+    local id = world.raw[w.loose_items[1]].ID
+    sort(w.bot)
+    check("left out of batches at first", state(w.bot).unbatched[id] ~= nil)
+    take_out(w.own[1]) -- fired
+    advance(1.1)
+    sort(w.bot)
+    eq("no longer left out", state(w.bot).unbatched[id], nil)
+    check("held as a batch item", collect(w.bot, w.loose[1]) == true)
+    eq("tracked", carrying(w.bot), 1)
+end)
+
+scenario("own ammunition stays after a long walk, a stun, a restart, or with no recent sort", function()
+    for _, case in ipairs({ "long walk", "stun", "off and on", "no recent sort" }) do
+        load_mod()
+        local w = own_and_loose("shotgunshell", 6, 1, false)
+        local task = w.loose[1]
+        priority(w.bot, task)
+        check(case .. ": first Act not held", act(task) == false)
+        eq(case .. ": a loose stack is still picked up whole", task.move_raw.TakeWholeStack, true)
+        pick_up(w.bot, task.item, pickup_equip(task))
+        if case == "long walk" then
+            for _ = 1, 15 do
+                advance(1)
+                sort(w.bot)
+            end
+        elseif case == "stun" then
+            w.bot.raw.health_stun = 3
+            advance(15)
+            w.bot.raw.health_stun = 0
+        elseif case == "off and on" then
+            command("off")
+            command("on")
+            sort(w.bot)
+        else
+            advance(5)
+        end
+        check(case .. ": put-away step runs", act(task) == false)
+        put_away(w.bot, task)
+        check_only_loose_stored(case, w)
     end
 end)
 
@@ -2320,6 +2439,61 @@ scenario("the Advanced AI claim counts a batch item that was picked up without t
         eq("tracked", carrying(w.bot), 1)
         eq("never steered", state(w.bot).steered[w.items[2].ID], nil)
         eq("claimed", module.BatchActive(), true)
+    end)
+end)
+
+scenario("Advanced AI's Auto lets a bot put a whole dropped stack of an own kind away", function()
+    local module = { BatchActive = function() return false end }
+    with_advanced_ai(module, function()
+        load_mod()
+        SBAI = {}
+        local w = gather_world(0)
+        local own = new_item("Shell", { hull = w.hull, kind = "shell" })
+        pick_up(w.bot, own, false)
+        local loose = {}
+        for i = 1, 4 do
+            loose[i] = new_item("Shell", { hull = w.hull, pos = { X = 40, Y = 0 }, kind = "shell" })
+            new_task(w.bot, loose[i], { container = w.box, equip = false })
+        end
+        world.raw[loose[1]].dropped_stack = loose
+        run_loop(w.bot, 10, 0.5, function() auto_plan(w.bot, loose, module) end)
+        eq("items the game dropped", #world.drops, 0)
+        eq("items stored", #world.stored, 4)
+        check("the bot's own stays", world.raw[own].owner == w.bot.c)
+        eq("claim gone once stored", module.BatchActive(), false)
+        check("then Auto takes the order back", w.bot.manager.CurrentObjective ~= w.bot.loop)
+    end)
+end)
+
+scenario("the Advanced AI claim for an own-kind item ends when its cleanup task is gone", function()
+    local module = { BatchActive = function() return false end }
+    with_advanced_ai(module, function()
+        load_mod()
+        SBAI = {}
+        local w = gather_world(0)
+        pick_up(w.bot, new_item("Shell", { hull = w.hull, kind = "shell" }), false)
+        local task = new_task(w.bot, new_item("Shell", { hull = w.hull, pos = { X = 40, Y = 0 }, kind = "shell" }),
+            { container = w.box, equip = false })
+        priority(w.bot, task)
+        act(task)
+        eq("no claim while loose", module.BatchActive(), false)
+        pick_up(w.bot, task.item, false)
+        eq("claimed once picked up", module.BatchActive(), true)
+        w.bot.raw.health_stun = 3
+        think_for(10)
+        eq("still claimed while the bot is down", module.BatchActive(), true)
+        w.bot.raw.health_stun = 0
+        think_for(1.5)
+        eq("still claimed once it is up again, before its next sort", module.BatchActive(), true)
+        for _ = 1, 10 do
+            advance(1)
+            sort(w.bot)
+        end
+        eq("still claimed on a long walk", module.BatchActive(), true)
+        remove_task(w.bot, task)
+        think_for(7)
+        eq("not claimed without a task", module.BatchActive(), false)
+        eq("nothing dropped by the mod", #world.drops, 0)
     end)
 end)
 
